@@ -43,10 +43,15 @@ class QuizDeck(BaseModel):
     questions: list[QuizQuestion] = Field(description="List of multiple-choice practice questions")
 
 
-def generate_quiz_deck(api_key: str, context: str, num_questions: int) -> dict:
+def generate_quiz_deck(
+    api_key: str,
+    context: str,
+    num_questions: int,
+    topic: str = "",
+) -> dict:
     """Generate a balanced, structured quiz deck grounded in retrieved slides."""
-    if not 10 <= num_questions <= 20:
-        raise ValueError("Quiz decks must contain between 10 and 20 questions.")
+    if not 5 <= num_questions <= 20:
+        raise ValueError("Quiz decks must contain between 5 and 20 questions.")
     if not context.strip():
         raise ValueError("No slide text was retrieved; cannot generate a grounded quiz.")
 
@@ -61,11 +66,25 @@ def generate_quiz_deck(api_key: str, context: str, num_questions: int) -> dict:
     )
 
     client = genai.Client(api_key=api_key)
-    prompt = f"""You are an expert AI tutor. Based strictly on the following retrieved lecture slide context, generate exactly {num_questions} distinct multiple-choice practice questions.
+    requested_topic = topic.strip() or "the main subject concepts in the slides"
+    prompt = f"""You are an expert university-level exam writer. Generate a high-quality practice quiz based strictly on the retrieved lecture slide context.
 
+Student's requested topic: {requested_topic}
+Requested question count: {num_questions}
 Difficulty distribution: {distribution_text}.
-Use Easy questions for recall of explicit facts, Medium questions for explanation or application, and Hard questions for analysis or combining concepts. Vary question topics and phrasing; do not repeat the same fact.
-Each question must have exactly 4 distinct options, one correct answer matching an option exactly, a brief evidence-based explanation, the source slide number, and a difficulty of Easy, Medium, or Hard. Do not invent facts or cite slides absent from the context.
+
+Quality requirements:
+- Test important subject concepts, principles, methods, mechanisms, and relationships. Prefer application, interpretation, comparison, and reasoning over simple fact lookup.
+- Do not ask about course administration or logistics, including grading thresholds, deadlines, team sizes, course policies, or slide numbers, unless the student's requested topic explicitly asks about those details.
+- Never ask questions whose answer is merely "According to slide N..." or asks the student to recall where something appeared.
+- Each distractor must be plausible to a student who partly misunderstands the concept. Avoid jokes, obviously unrelated choices, duplicates, and choices that are distinguishable only by length or wording.
+- Ensure exactly one defensible correct answer. The answer must match one option exactly.
+- Give a concise explanation that explains the underlying concept and is supported by its cited slide.
+- Use only evidence in the retrieved context; do not infer missing facts or invent content.
+- Generate exactly {num_questions} distinct questions, using this difficulty distribution: {distribution_text}.
+- If the context does not contain enough substantive subject matter to make {num_questions} good questions, return only the number that can be supported. Do not pad the quiz with trivial or administrative questions.
+
+Every question must include exactly 4 distinct options, one correct answer, an evidence-based explanation, the source slide number, and a difficulty of Easy, Medium, or Hard. Easy tests core understanding, Medium applies a concept to a new example, and Hard requires analysis or connecting concepts.
 
 Retrieved Slide Context:
 {context}
@@ -85,8 +104,9 @@ Retrieved Slide Context:
     deck = QuizDeck.model_validate_json(response.text)
     if len(deck.questions) != num_questions:
         raise ValueError(
-            f"Gemini returned {len(deck.questions)} questions; "
-            f"{num_questions} were requested."
+            f"The slides support only {len(deck.questions)} suitable questions, "
+            f"but {num_questions} were requested. Try a broader topic or upload "
+            "slides with more subject content."
         )
 
     available_slide_numbers = {
