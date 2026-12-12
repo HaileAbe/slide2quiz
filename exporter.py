@@ -7,16 +7,11 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import (
-    PageBreak,
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-)
+from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 
 def create_study_guide_pdf(deck: dict) -> bytes:
-    """Build a printable quiz PDF with a separate answer key and slide references."""
+    """Create a printable quiz and answer key as PDF bytes."""
     questions = deck.get("questions")
     if not isinstance(questions, list) or not questions:
         raise ValueError("The quiz deck must contain at least one question.")
@@ -32,7 +27,6 @@ def create_study_guide_pdf(deck: dict) -> bytes:
         title="Practice Quiz Study Guide",
         author="Lecture-Grounded Exam Prep Agent",
     )
-
     styles = getSampleStyleSheet()
     styles.add(
         ParagraphStyle(
@@ -69,7 +63,7 @@ def create_study_guide_pdf(deck: dict) -> bytes:
         )
     )
 
-    def paragraph_text(value: object) -> str:
+    def safe_text(value: object) -> str:
         return escape(str(value)).replace("\n", "<br/>")
 
     story = [
@@ -84,12 +78,10 @@ def create_study_guide_pdf(deck: dict) -> bytes:
     for index, question in enumerate(questions, start=1):
         if not isinstance(question, dict):
             raise ValueError(f"Question {index} is not a valid question object.")
-
         story.append(
             Paragraph(
-                f"Question {index} "
-                f"({paragraph_text(question.get('difficulty', 'N/A'))}): "
-                f"{paragraph_text(question.get('question', ''))}",
+                f"Question {index} ({safe_text(question.get('difficulty', 'N/A'))}): "
+                f"{safe_text(question.get('question', ''))}",
                 styles["QuestionHeading"],
             )
         )
@@ -103,14 +95,11 @@ def create_study_guide_pdf(deck: dict) -> bytes:
                 else str(option_index + 1)
             )
             story.append(
-                Paragraph(
-                    f"{label}. {paragraph_text(option)}",
-                    styles["Option"],
-                )
+                Paragraph(f"{label}. {safe_text(option)}", styles["Option"])
             )
         story.append(
             Paragraph(
-                f"Source: Slide {paragraph_text(question.get('slide_number', 'N/A'))}",
+                f"Source: Slide {safe_text(question.get('slide_number', 'N/A'))}",
                 styles["Reference"],
             )
         )
@@ -128,7 +117,7 @@ def create_study_guide_pdf(deck: dict) -> bytes:
         story.append(
             Paragraph(
                 f"<b>Correct answer:</b> "
-                f"{paragraph_text(question.get('correct_answer', 'Not provided'))}",
+                f"{safe_text(question.get('correct_answer', 'Not provided'))}",
                 styles["BodyText"],
             )
         )
@@ -136,13 +125,13 @@ def create_study_guide_pdf(deck: dict) -> bytes:
         story.append(
             Paragraph(
                 f"<b>Explanation:</b> "
-                f"{paragraph_text(question.get('explanation', 'Not provided'))}",
+                f"{safe_text(question.get('explanation', 'Not provided'))}",
                 styles["BodyText"],
             )
         )
         story.append(
             Paragraph(
-                f"Source: Slide {paragraph_text(question.get('slide_number', 'N/A'))}",
+                f"Source: Slide {safe_text(question.get('slide_number', 'N/A'))}",
                 styles["Reference"],
             )
         )

@@ -47,9 +47,54 @@ class GenerateQuizDeckTests(unittest.TestCase):
 
     def test_rejects_question_count_outside_supported_range(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
-            with self.assertRaisesRegex(ValueError, "between 10 and 20"):
-                generate_quiz_deck("test-key", "Slide text", 5)
+            with self.assertRaisesRegex(ValueError, "between 5 and 20"):
+                generate_quiz_deck("test-key", "Slide text", 4)
         client.assert_not_called()
+
+    def test_accepts_five_questions(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+            )
+
+        self.assertEqual(len(result["questions"]), 5)
+
+    def test_generation_prompt_prioritizes_conceptual_questions(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        captured_prompt = {}
+
+        def generate_content(**kwargs):
+            captured_prompt["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nConcept content",
+                5,
+                topic="machine learning",
+            )
+
+        prompt = captured_prompt["contents"]
+        self.assertIn("machine learning", prompt)
+        self.assertIn("application, interpretation, comparison, and reasoning", prompt)
+        self.assertIn("course administration or logistics", prompt)
+        self.assertIn("plausible", prompt)
 
     def test_rejects_empty_context(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
