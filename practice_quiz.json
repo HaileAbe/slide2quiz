@@ -1,0 +1,40 @@
+{
+  "questions": [
+    {
+      "question": "What percentage of the grade does the Semester Project account for?",
+      "options": [
+        "10%",
+        "15%",
+        "20%",
+        "25%"
+      ],
+      "correct_answer": "10%",
+      "explanation": "Slide 2 states under the title: 'Semester project (10% grade) \u2022 Teams of 2\u20134 students'.",
+      "slide_number": 2
+    },
+    {
+      "question": "What is the core principle highlighted for the Project Proposal by Nov 1?",
+      "options": [
+        "Start with the user, not technology.",
+        "Choose the most advanced machine learning model.",
+        "Focus on the repository structure before user needs.",
+        "Ensure all team members submit individual proposals."
+      ],
+      "correct_answer": "Start with the user, not technology.",
+      "explanation": "Slide 3 explicitly states under Core Principle: 'Start with the user, not technology.'",
+      "slide_number": 3
+    },
+    {
+      "question": "According to the guidelines in Slide 3, what does a product pitch explain?",
+      "options": [
+        "Why a specific user needs the solution and why they would use it.",
+        "Why the initiative deserves support and what it brings.",
+        "Which cloud infrastructure is optimal for deployment.",
+        "How the team divides development tasks."
+      ],
+      "correct_answer": "Why a specific user needs the solution and why they would use it.",
+      "explanation": "Slide 3 notes: 'Product pitch explains why a specific user needs the solution and why they would use it' (in contrast to a project pitch, which explains why the initiative deserves support).",
+      "slide_number": 3
+    }
+  ]
+}
