@@ -130,6 +130,5 @@ python -m unittest discover -s tests -v
 ## Team
 
 - Haileyesus Abebe Zewdu
-- Bilal Sguiri
 - Onur Rutbil
 - Matilda Afriyie
