@@ -18,7 +18,15 @@ def make_deck(levels: list[str]) -> dict:
                 "difficulty": level,
             }
             for index, level in enumerate(levels, start=1)
-        ]
+        ],
+        "boss_battle": {
+            "question": "How do these concepts work together?",
+            "options": ["Option A", "Option B", "Option C", "Option D"],
+            "correct_answer": "Option A",
+            "explanation": "The slide supports this combined application.",
+            "slide_number": 1,
+            "difficulty": "Hard",
+        },
     }
 
 
@@ -44,6 +52,7 @@ class GenerateQuizDeckTests(unittest.TestCase):
 
         self.assertEqual(len(result["questions"]), 10)
         self.assertEqual(result["questions"][0]["difficulty"], "Easy")
+        self.assertEqual(result["boss_battle"]["difficulty"], "Hard")
 
     def test_rejects_question_count_outside_supported_range(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
@@ -95,6 +104,8 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertIn("application, interpretation, comparison, and reasoning", prompt)
         self.assertIn("course administration or logistics", prompt)
         self.assertIn("plausible", prompt)
+        self.assertIn("separate Boss Battle bonus question", prompt)
+        self.assertIn("at least two important concepts", prompt)
 
     def test_rejects_empty_context(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
@@ -139,6 +150,44 @@ class GenerateQuizDeckTests(unittest.TestCase):
                     "test-key",
                     "--- Slide 1 ---\nSlide 1 text",
                     10,
+                )
+
+    def test_rejects_boss_battle_citation_outside_retrieved_context(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        deck_data["boss_battle"]["slide_number"] = 2
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "Boss Battle cites slide 2"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
+                )
+
+    def test_rejects_boss_battle_that_is_not_hard(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        deck_data["boss_battle"]["difficulty"] = "Medium"
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "Boss Battle must have Hard"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
                 )
 
 
