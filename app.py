@@ -1,19 +1,20 @@
-import json
 import os
 import streamlit as st
 from dotenv import load_dotenv
 
-from parser import extract_slides
+from parser import extract_slides, extract_pptx_slides
 from vector_store import get_chroma_collection, index_slides, search_slides
 from quiz_gen import generate_quiz_deck
 from exporter import create_study_guide_pdf
 from progress_store import (
     create_quiz,
+    get_boss_battle_attempt,
     get_progress_summary,
     get_quiz_attempts,
     initialize_progress_store,
     load_quiz,
     record_answer,
+    record_boss_battle_answer,
 )
 
 # 1. Load environment variables
@@ -23,6 +24,7 @@ api_key = os.getenv("GEMINI_API_KEY")
 # 2. Page Configuration
 st.set_page_config(page_title="Exam Prep Agent", page_icon="📚")
 st.title("📚 Lecture-Grounded Exam Prep Agent")
+st.subheader("Turn your lecture slides into a cited practice quiz.")
 
 # 3. Session State Initialization
 if "current_deck" not in st.session_state:
@@ -89,7 +91,7 @@ with st.expander("Study Progress History"):
                 {
                     "Date": quiz["created_at"],
                     "Topic": quiz["topic"],
-                    "Source PDF": quiz["source_name"],
+                    "Source file": quiz["source_name"],
                     "Answered": f"{quiz['answered_count']}/{quiz['question_count']}",
                     "First-try accuracy": (
                         f"{quiz['accuracy']:.0%}"
@@ -106,15 +108,18 @@ with st.expander("Study Progress History"):
         st.info("Your completed quiz activity will appear here.")
 
 # 5. File Uploader Widget
-uploaded_file = st.file_uploader("Upload Lecture Slide Deck (PDF)", type=["pdf"])
+uploaded_file = st.file_uploader("Upload Lecture Slide Deck (PDF or PowerPoint)", type=["pdf", "pptx"])
 
 if uploaded_file is not None:
     if "indexed_file" not in st.session_state or st.session_state.indexed_file != uploaded_file.name:
-        slides = extract_slides(uploaded_file)
+        if uploaded_file.name.lower().endswith(".pptx"):
+            slides = extract_pptx_slides(uploaded_file)
+        else:
+            slides = extract_slides(uploaded_file)
         index_slides(collection, slides)
         st.session_state.indexed_file = uploaded_file.name
         st.session_state.total_slides = len(slides)
-        st.success(f"Indexed **#{len(slides)} slides** into ChromaDB vector storage!")
+        st.success(f"{len(slides)} slides indexed successfully!")
 
     col1, col2 = st.columns([3, 1])
     with col1:
@@ -187,12 +192,18 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
             choice = st.radio(
                 f"Choose an answer for retry Q{idx+1}:",
                 quiz["options"],
+                index=None,
                 key=(
-                    f"retry_choice_{st.session_state.current_quiz_id}_"
+                    f"retry_choice_unselected_{st.session_state.current_quiz_id}_"
                     f"{idx}_{len(previous_attempts)}"
                 ),
             )
-            if st.button(f"Submit retry Q{idx+1}", key=f"retry_submit_{idx}"):
+            submit_retry = st.button(
+                f"Submit retry Q{idx+1}",
+                key=f"retry_submit_{idx}",
+                disabled=choice is None,
+            )
+            if submit_retry and choice is not None:
                 try:
                     record_answer(
                         st.session_state.current_quiz_id,
@@ -232,12 +243,6 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
             st.session_state.quiz_mode = "retry"
             st.rerun()
 
-        st.download_button(
-            "Download Quiz Data (JSON)",
-            data=json.dumps(st.session_state.current_deck, indent=2),
-            file_name="practice_quiz.json",
-            mime="application/json",
-        )
         try:
             study_guide_pdf = create_study_guide_pdf(st.session_state.current_deck)
             st.download_button(
@@ -259,9 +264,18 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                 choice = st.radio(
                     f"Choose an answer for Q{idx+1}:",
                     quiz["options"],
-                    key=f"quiz_choice_{st.session_state.current_quiz_id}_{idx}",
+                    index=None,
+                    key=(
+                        f"quiz_choice_unselected_"
+                        f"{st.session_state.current_quiz_id}_{idx}"
+                    ),
                 )
-                if st.button(f"Submit Q{idx+1}", key=f"submit_{idx}"):
+                submit_answer = st.button(
+                    f"Submit Q{idx+1}",
+                    key=f"submit_{idx}",
+                    disabled=choice is None,
+                )
+                if submit_answer and choice is not None:
                     try:
                         record_answer(
                             st.session_state.current_quiz_id,
@@ -292,3 +306,55 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                 st.write(f"**Explanation:** {quiz['explanation']}")
                 st.caption(f"Source: Slide {quiz['slide_number']}")
             st.markdown("---")
+
+        if first_answered == len(deck) and deck:
+            boss_battle = st.session_state.current_deck.get("boss_battle")
+            if boss_battle:
+                st.markdown("### ⚔️ Boss Battle · Bonus Challenge")
+                st.caption(
+                    "Connect the ideas and take your shot. This challenge is "
+                    "separate from your quiz score."
+                )
+                boss_attempt = get_boss_battle_attempt(
+                    st.session_state.current_quiz_id
+                )
+                st.markdown(boss_battle["question"])
+                if boss_attempt is None:
+                    boss_choice = st.radio(
+                        "Choose your answer for the Boss Battle:",
+                        boss_battle["options"],
+                        index=None,
+                        key=(
+                            f"boss_choice_unselected_"
+                            f"{st.session_state.current_quiz_id}"
+                        ),
+                    )
+                    submit_boss_battle = st.button(
+                        "Take on the Boss Battle",
+                        key=f"boss_submit_{st.session_state.current_quiz_id}",
+                        disabled=boss_choice is None,
+                    )
+                    if submit_boss_battle and boss_choice is not None:
+                        try:
+                            record_boss_battle_answer(
+                                st.session_state.current_quiz_id,
+                                boss_choice,
+                            )
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(f"Could not save Boss Battle answer: {error}")
+                else:
+                    if boss_attempt["is_correct"]:
+                        st.success("Boss defeated! You connected the concepts.")
+                    else:
+                        st.error(
+                            f"The Boss wins this round. Your answer: "
+                            f"{boss_attempt['selected_answer']}"
+                        )
+                    st.write(
+                        f"Boss answer: **{boss_battle['correct_answer']}**"
+                    )
+                    st.write(f"**Why:** {boss_battle['explanation']}")
+                    st.caption(f"Source: Slide {boss_battle['slide_number']}")
+st.markdown("___")
+st.caption("Created by Abebe, Bilal, Matilda, and Onur")

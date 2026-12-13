@@ -41,6 +41,9 @@ Retrieved Slide Context:
 
 class QuizDeck(BaseModel):
     questions: list[QuizQuestion] = Field(description="List of multiple-choice practice questions")
+    boss_battle: QuizQuestion = Field(
+        description="One optional bonus challenge that combines multiple concepts"
+    )
 
 
 def generate_quiz_deck(
@@ -49,7 +52,7 @@ def generate_quiz_deck(
     num_questions: int,
     topic: str = "",
 ) -> dict:
-    """Generate a balanced, structured quiz deck grounded in retrieved slides."""
+    """Generate a balanced quiz and a separate, harder bonus challenge."""
     if not 5 <= num_questions <= 20:
         raise ValueError("Quiz decks must contain between 5 and 20 questions.")
     if not context.strip():
@@ -83,8 +86,10 @@ Quality requirements:
 - Use only evidence in the retrieved context; do not infer missing facts or invent content.
 - Generate exactly {num_questions} distinct questions, using this difficulty distribution: {distribution_text}.
 - If the context does not contain enough substantive subject matter to make {num_questions} good questions, return only the number that can be supported. Do not pad the quiz with trivial or administrative questions.
+- Also generate one separate Boss Battle bonus question. Make it a difficult scenario requiring the student to connect at least two important concepts supported by the same cited slide. It must still be answerable using only the provided context. Do not count it among the {num_questions} regular questions.
 
 Every question must include exactly 4 distinct options, one correct answer, an evidence-based explanation, the source slide number, and a difficulty of Easy, Medium, or Hard. Easy tests core understanding, Medium applies a concept to a new example, and Hard requires analysis or connecting concepts.
+The Boss Battle must have difficulty Hard.
 
 Retrieved Slide Context:
 {context}
@@ -132,6 +137,27 @@ Retrieved Slide Context:
                 f"Question {index} cites slide {question.slide_number}, "
                 "which was not included in the retrieved context."
             )
+
+    boss_battle = deck.boss_battle
+    if not boss_battle.question.strip() or not boss_battle.explanation.strip():
+        raise ValueError("The Boss Battle is missing its question or explanation.")
+    if (
+        len(boss_battle.options) != 4
+        or any(not option.strip() for option in boss_battle.options)
+        or len({option.strip().casefold() for option in boss_battle.options}) != 4
+    ):
+        raise ValueError(
+            "The Boss Battle must have exactly four distinct, non-empty options."
+        )
+    if boss_battle.correct_answer not in boss_battle.options:
+        raise ValueError("The Boss Battle correct answer is not one of its options.")
+    if boss_battle.difficulty != "Hard":
+        raise ValueError("The Boss Battle must have Hard difficulty.")
+    if boss_battle.slide_number not in available_slide_numbers:
+        raise ValueError(
+            f"The Boss Battle cites slide {boss_battle.slide_number}, "
+            "which was not included in the retrieved context."
+        )
 
     actual_distribution = Counter(question.difficulty for question in deck.questions)
     if any(

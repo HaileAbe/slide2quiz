@@ -4,12 +4,14 @@ from pathlib import Path
 
 from progress_store import (
     create_quiz,
+    get_boss_battle_attempt,
     get_progress_summary,
     get_quiz_attempts,
     initialize_progress_store,
     list_quizzes,
     load_quiz,
     record_answer,
+    record_boss_battle_answer,
 )
 
 
@@ -31,7 +33,15 @@ SAMPLE_DECK = {
             "slide_number": 2,
             "difficulty": "Medium",
         },
-    ]
+    ],
+    "boss_battle": {
+        "question": "How do the concepts combine?",
+        "options": ["Correct", "Wrong A", "Wrong B", "Wrong C"],
+        "correct_answer": "Correct",
+        "explanation": "The slide supports this combined application.",
+        "slide_number": 2,
+        "difficulty": "Hard",
+    },
 }
 
 
@@ -106,6 +116,41 @@ class ProgressStoreTests(unittest.TestCase):
         self.assertEqual(summary["accuracy"], 0.5)
         self.assertEqual(summary["retry_count"], 1)
         self.assertEqual(summary["retry_correct_count"], 1)
+
+    def test_boss_battle_answer_is_saved_separately_from_quiz_progress(self) -> None:
+        result = record_boss_battle_answer(
+            self.quiz_id,
+            "Correct",
+            db_path=self.db_path,
+        )
+
+        self.assertTrue(result["is_correct"])
+        self.assertTrue(
+            get_boss_battle_attempt(self.quiz_id, self.db_path)["is_correct"]
+        )
+        summary = get_progress_summary(self.db_path)
+        self.assertEqual(summary["answered_count"], 0)
+        self.assertEqual(summary["quizzes"][0]["question_count"], 2)
+
+    def test_boss_battle_rejects_invalid_or_duplicate_answers(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not one of the Boss Battle options"):
+            record_boss_battle_answer(
+                self.quiz_id,
+                "Not an option",
+                db_path=self.db_path,
+            )
+
+        record_boss_battle_answer(
+            self.quiz_id,
+            "Correct",
+            db_path=self.db_path,
+        )
+        with self.assertRaisesRegex(ValueError, "already been answered"):
+            record_boss_battle_answer(
+                self.quiz_id,
+                "Wrong A",
+                db_path=self.db_path,
+            )
 
 
 if __name__ == "__main__":

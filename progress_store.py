@@ -48,6 +48,14 @@ def initialize_progress_store(db_path: str | Path = DATABASE_PATH) -> None:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (quiz_id, question_index, attempt_number)
             );
+
+            CREATE TABLE IF NOT EXISTS boss_battle_attempts (
+                quiz_id TEXT PRIMARY KEY REFERENCES quiz_sessions(quiz_id)
+                    ON DELETE CASCADE,
+                selected_answer TEXT NOT NULL,
+                is_correct INTEGER NOT NULL CHECK (is_correct IN (0, 1)),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
 
@@ -221,6 +229,76 @@ def get_quiz_attempts(
             }
         )
     return attempts
+
+
+def record_boss_battle_answer(
+    quiz_id: str,
+    selected_answer: str,
+    db_path: str | Path = DATABASE_PATH,
+) -> dict[str, Any]:
+    with _database(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        quiz_row = connection.execute(
+            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
+            (quiz_id,),
+        ).fetchone()
+        if quiz_row is None:
+            raise ValueError("Quiz was not found in the progress database.")
+
+        deck = json.loads(quiz_row["questions_json"])
+        boss_battle = deck.get("boss_battle")
+        if not isinstance(boss_battle, dict):
+            raise ValueError("This quiz does not have a Boss Battle challenge.")
+        if not any(
+            isinstance(option, str)
+            and option.strip().casefold() == selected_answer.strip().casefold()
+            for option in boss_battle.get("options", [])
+        ):
+            raise ValueError("Selected answer is not one of the Boss Battle options.")
+
+        previous = connection.execute(
+            "SELECT 1 FROM boss_battle_attempts WHERE quiz_id = ?",
+            (quiz_id,),
+        ).fetchone()
+        if previous is not None:
+            raise ValueError("The Boss Battle has already been answered.")
+
+        is_correct = (
+            selected_answer.strip().casefold()
+            == boss_battle["correct_answer"].strip().casefold()
+        )
+        connection.execute(
+            """
+            INSERT INTO boss_battle_attempts (quiz_id, selected_answer, is_correct)
+            VALUES (?, ?, ?)
+            """,
+            (quiz_id, selected_answer, int(is_correct)),
+        )
+
+    return {"selected_answer": selected_answer, "is_correct": is_correct}
+
+
+def get_boss_battle_attempt(
+    quiz_id: str,
+    db_path: str | Path = DATABASE_PATH,
+) -> dict[str, Any] | None:
+    with _database(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT selected_answer, is_correct, created_at
+            FROM boss_battle_attempts
+            WHERE quiz_id = ?
+            """,
+            (quiz_id,),
+        ).fetchone()
+
+    if row is None:
+        return None
+    return {
+        "selected_answer": row["selected_answer"],
+        "is_correct": bool(row["is_correct"]),
+        "created_at": row["created_at"],
+    }
 
 
 def get_progress_summary(db_path: str | Path = DATABASE_PATH) -> dict[str, Any]:
