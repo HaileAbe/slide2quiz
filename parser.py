@@ -1,5 +1,8 @@
 from pypdf import PdfReader
 from pptx import Presentation
+from docx import Document
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 def extract_slides(uploaded_file) -> list[dict]:
     """Extracts text slide-by-slide from an uploaded PDF file."""
@@ -32,3 +35,36 @@ def extract_pptx_slides(uploaded_file) -> list[dict]:
             })
 
     return slides
+
+
+def extract_docx_sections(uploaded_file) -> list[dict]:
+    """Extract text from a Word document, grouping content under headings."""
+    document = Document(uploaded_file)
+    sections = []
+    current_section = []
+
+    for block in document.iter_inner_content():
+        if isinstance(block, Paragraph):
+            text = block.text.strip()
+            if not text:
+                continue
+            if block.style.name.startswith("Heading ") and current_section:
+                sections.append("\n".join(current_section))
+                current_section = []
+            current_section.append(text)
+        elif isinstance(block, Table):
+            rows = [
+                " | ".join(cell.text.strip() for cell in row.cells)
+                for row in block.rows
+            ]
+            table_text = "\n".join(row for row in rows if row.strip(" |"))
+            if table_text:
+                current_section.append(table_text)
+
+    if current_section:
+        sections.append("\n".join(current_section))
+
+    return [
+        {"slide_number": section_number, "text": text}
+        for section_number, text in enumerate(sections, start=1)
+    ]

@@ -56,6 +56,15 @@ def initialize_progress_store(db_path: str | Path = DATABASE_PATH) -> None:
                 is_correct INTEGER NOT NULL CHECK (is_correct IN (0, 1)),
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+
+            CREATE TABLE IF NOT EXISTS exam_drafts (
+                quiz_id TEXT NOT NULL REFERENCES quiz_sessions(quiz_id)
+                    ON DELETE CASCADE,
+                question_index INTEGER NOT NULL,
+                selected_answer TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (quiz_id, question_index)
+            );
             """
         )
 
@@ -85,6 +94,142 @@ def create_quiz(
             ),
         )
     return quiz_id
+
+
+def get_exam_draft_answers(
+    quiz_id: str,
+    db_path: str | Path = DATABASE_PATH,
+) -> dict[int, str]:
+    with _database(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT question_index, selected_answer
+            FROM exam_drafts
+            WHERE quiz_id = ?
+            ORDER BY question_index
+            """,
+            (quiz_id,),
+        ).fetchall()
+    return {row["question_index"]: row["selected_answer"] for row in rows}
+
+
+def save_exam_draft_answers(
+    quiz_id: str,
+    answers: dict[int, str],
+    db_path: str | Path = DATABASE_PATH,
+) -> None:
+    if not answers:
+        return
+
+    with _database(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        quiz_row = connection.execute(
+            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
+            (quiz_id,),
+        ).fetchone()
+        if quiz_row is None:
+            raise ValueError("Quiz was not found in the progress database.")
+
+        deck = json.loads(quiz_row["questions_json"])
+        if deck.get("study_mode") != "exam":
+            raise ValueError("Draft answers can only be saved for exam-mode quizzes.")
+
+        questions = deck.get("questions", [])
+        for question_index, selected_answer in answers.items():
+            if not isinstance(question_index, int) or not 0 <= question_index < len(questions):
+                raise ValueError("Question index is outside the saved quiz.")
+            if not isinstance(selected_answer, str) or not any(
+                isinstance(option, str)
+                and option.strip().casefold() == selected_answer.strip().casefold()
+                for option in questions[question_index].get("options", [])
+            ):
+                raise ValueError("Selected answer is not one of this question's options.")
+
+        connection.executemany(
+            """
+            INSERT INTO exam_drafts (quiz_id, question_index, selected_answer)
+            VALUES (?, ?, ?)
+            ON CONFLICT (quiz_id, question_index) DO UPDATE SET
+                selected_answer = excluded.selected_answer,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            [
+                (quiz_id, question_index, selected_answer)
+                for question_index, selected_answer in answers.items()
+            ],
+        )
+
+
+def record_exam_submission(
+    quiz_id: str,
+    answers: dict[int, str],
+    db_path: str | Path = DATABASE_PATH,
+) -> list[dict[str, Any]]:
+    with _database(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        quiz_row = connection.execute(
+            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
+            (quiz_id,),
+        ).fetchone()
+        if quiz_row is None:
+            raise ValueError("Quiz was not found in the progress database.")
+
+        deck = json.loads(quiz_row["questions_json"])
+        if deck.get("study_mode") != "exam":
+            raise ValueError("Only exam-mode quizzes can be submitted as an exam.")
+        questions = deck.get("questions", [])
+        expected_indices = set(range(len(questions)))
+        if set(answers) != expected_indices:
+            raise ValueError("Answer every question before submitting the exam.")
+
+        previous = connection.execute(
+            """
+            SELECT 1 FROM question_attempts
+            WHERE quiz_id = ?
+            LIMIT 1
+            """,
+            (quiz_id,),
+        ).fetchone()
+        if previous is not None:
+            raise ValueError("This exam has already been submitted.")
+
+        results = []
+        rows_to_insert = []
+        for question_index, question in enumerate(questions):
+            selected_answer = answers[question_index]
+            options = question.get("options", [])
+            if not isinstance(selected_answer, str) or not any(
+                isinstance(option, str)
+                and option.strip().casefold() == selected_answer.strip().casefold()
+                for option in options
+            ):
+                raise ValueError("Selected answer is not one of this question's options.")
+            is_correct = (
+                selected_answer.strip().casefold()
+                == question["correct_answer"].strip().casefold()
+            )
+            rows_to_insert.append(
+                (quiz_id, question_index, 1, selected_answer, int(is_correct))
+            )
+            results.append(
+                {
+                    "question_index": question_index,
+                    "selected_answer": selected_answer,
+                    "is_correct": is_correct,
+                }
+            )
+
+        connection.executemany(
+            """
+            INSERT INTO question_attempts
+                (quiz_id, question_index, attempt_number, selected_answer, is_correct)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+        )
+        connection.execute("DELETE FROM exam_drafts WHERE quiz_id = ?", (quiz_id,))
+
+    return results
 
 
 def list_quizzes(db_path: str | Path = DATABASE_PATH) -> list[dict[str, Any]]:
@@ -229,6 +374,97 @@ def get_quiz_attempts(
             }
         )
     return attempts
+
+
+def get_misconception_entries(
+    db_path: str | Path = DATABASE_PATH,
+) -> list[dict[str, Any]]:
+    with _database(db_path) as connection:
+        question_rows = connection.execute(
+            """
+            SELECT
+                qs.quiz_id,
+                qs.created_at AS quiz_created_at,
+                qs.topic,
+                qs.source_name,
+                qs.questions_json,
+                qa.question_index,
+                qa.selected_answer,
+                qa.created_at AS missed_at
+            FROM question_attempts qa
+            JOIN quiz_sessions qs ON qs.quiz_id = qa.quiz_id
+            WHERE qa.is_correct = 0
+            ORDER BY qa.created_at DESC, qs.quiz_id, qa.question_index
+            """
+        ).fetchall()
+        boss_rows = connection.execute(
+            """
+            SELECT
+                qs.quiz_id,
+                qs.created_at AS quiz_created_at,
+                qs.topic,
+                qs.source_name,
+                qs.questions_json,
+                ba.selected_answer,
+                ba.created_at AS missed_at
+            FROM boss_battle_attempts ba
+            JOIN quiz_sessions qs ON qs.quiz_id = ba.quiz_id
+            WHERE ba.is_correct = 0
+            ORDER BY ba.created_at DESC, qs.quiz_id
+            """
+        ).fetchall()
+
+    entries: dict[tuple[str, int | str], dict[str, Any]] = {}
+    for row in question_rows:
+        key = (row["quiz_id"], row["question_index"])
+        if key not in entries:
+            deck = json.loads(row["questions_json"])
+            question = deck["questions"][row["question_index"]]
+            entries[key] = {
+                "quiz_id": row["quiz_id"],
+                "topic": row["topic"],
+                "source_name": row["source_name"],
+                "source_label": deck.get("source_label", "Slide"),
+                "source_file": question.get("source_file", ""),
+                "question": question["question"],
+                "correct_answer": question["correct_answer"],
+                "explanation": question["explanation"],
+                "source_number": question["slide_number"],
+                "missed_at": row["missed_at"],
+                "wrong_answers": [],
+                "miss_count": 0,
+            }
+        entries[key]["wrong_answers"].append(row["selected_answer"])
+        entries[key]["miss_count"] += 1
+
+    for row in boss_rows:
+        key = (row["quiz_id"], "boss_battle")
+        if key in entries:
+            continue
+        deck = json.loads(row["questions_json"])
+        boss_battle = deck.get("boss_battle")
+        if not isinstance(boss_battle, dict):
+            continue
+        entries[key] = {
+            "quiz_id": row["quiz_id"],
+            "topic": row["topic"],
+            "source_name": row["source_name"],
+            "source_label": deck.get("source_label", "Slide"),
+            "source_file": boss_battle.get("source_file", ""),
+            "question": boss_battle["question"],
+            "correct_answer": boss_battle["correct_answer"],
+            "explanation": boss_battle["explanation"],
+            "source_number": boss_battle["slide_number"],
+            "missed_at": row["missed_at"],
+            "wrong_answers": [row["selected_answer"]],
+            "miss_count": 1,
+        }
+
+    return sorted(
+        entries.values(),
+        key=lambda entry: entry["missed_at"],
+        reverse=True,
+    )
 
 
 def record_boss_battle_answer(

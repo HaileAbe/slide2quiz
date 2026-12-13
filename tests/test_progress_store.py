@@ -5,6 +5,8 @@ from pathlib import Path
 from progress_store import (
     create_quiz,
     get_boss_battle_attempt,
+    get_exam_draft_answers,
+    get_misconception_entries,
     get_progress_summary,
     get_quiz_attempts,
     initialize_progress_store,
@@ -12,6 +14,8 @@ from progress_store import (
     load_quiz,
     record_answer,
     record_boss_battle_answer,
+    record_exam_submission,
+    save_exam_draft_answers,
 )
 
 
@@ -59,6 +63,14 @@ class ProgressStoreTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def create_exam(self) -> str:
+        return create_quiz(
+            {**SAMPLE_DECK, "study_mode": "exam"},
+            "Agents",
+            "lecture.pdf",
+            self.db_path,
+        )
 
     def test_saves_and_reloads_quizzes_and_attempts(self) -> None:
         record_answer(self.quiz_id, 0, "Correct", db_path=self.db_path)
@@ -149,6 +161,109 @@ class ProgressStoreTests(unittest.TestCase):
             record_boss_battle_answer(
                 self.quiz_id,
                 "Wrong A",
+                db_path=self.db_path,
+            )
+
+    def test_misconception_museum_lists_misses_and_groups_repeated_wrong_answers(self) -> None:
+        record_answer(self.quiz_id, 1, "Wrong A", db_path=self.db_path)
+        record_answer(
+            self.quiz_id,
+            1,
+            "Wrong B",
+            is_retry=True,
+            db_path=self.db_path,
+        )
+        record_answer(
+            self.quiz_id,
+            1,
+            "Right",
+            is_retry=True,
+            db_path=self.db_path,
+        )
+        record_boss_battle_answer(
+            self.quiz_id,
+            "Wrong C",
+            db_path=self.db_path,
+        )
+
+        entries = get_misconception_entries(self.db_path)
+        question_entry = next(
+            entry for entry in entries if entry["question"].startswith("Which answer")
+        )
+        boss_entry = next(
+            entry for entry in entries if entry["question"].startswith("How do")
+        )
+
+        self.assertEqual(question_entry["wrong_answers"], ["Wrong A", "Wrong B"])
+        self.assertEqual(question_entry["miss_count"], 2)
+        self.assertEqual(question_entry["correct_answer"], "Right")
+        self.assertEqual(question_entry["source_label"], "Slide")
+        self.assertEqual(boss_entry["wrong_answers"], ["Wrong C"])
+
+    def test_exam_drafts_are_saved_and_resumable(self) -> None:
+        exam_id = self.create_exam()
+        save_exam_draft_answers(
+            exam_id,
+            {0: "Correct"},
+            db_path=self.db_path,
+        )
+        save_exam_draft_answers(
+            exam_id,
+            {0: "Wrong A", 1: "Right"},
+            db_path=self.db_path,
+        )
+
+        self.assertEqual(
+            get_exam_draft_answers(exam_id, self.db_path),
+            {0: "Wrong A", 1: "Right"},
+        )
+        self.assertEqual(get_quiz_attempts(exam_id, self.db_path), {})
+
+    def test_exam_submission_records_all_answers_and_clears_draft(self) -> None:
+        exam_id = self.create_exam()
+        answers = {0: "Correct", 1: "Wrong A"}
+        save_exam_draft_answers(exam_id, answers, db_path=self.db_path)
+
+        results = record_exam_submission(
+            exam_id,
+            answers,
+            db_path=self.db_path,
+        )
+
+        self.assertEqual([result["is_correct"] for result in results], [True, False])
+        self.assertEqual(
+            get_exam_draft_answers(exam_id, self.db_path),
+            {},
+        )
+        self.assertEqual(len(get_quiz_attempts(exam_id, self.db_path)), 2)
+        self.assertEqual(get_progress_summary(self.db_path)["answered_count"], 2)
+
+        with self.assertRaisesRegex(ValueError, "already been submitted"):
+            record_exam_submission(exam_id, answers, db_path=self.db_path)
+
+    def test_exam_submission_rejects_incomplete_or_invalid_answers_atomically(self) -> None:
+        exam_id = self.create_exam()
+
+        with self.assertRaisesRegex(ValueError, "Answer every question"):
+            record_exam_submission(
+                exam_id,
+                {0: "Correct"},
+                db_path=self.db_path,
+            )
+        with self.assertRaisesRegex(ValueError, "not one of this question"):
+            record_exam_submission(
+                exam_id,
+                {0: "Correct", 1: "Not an option"},
+                db_path=self.db_path,
+            )
+
+        self.assertEqual(get_quiz_attempts(exam_id, self.db_path), {})
+
+    def test_exam_drafts_are_only_allowed_for_exam_quizzes(self) -> None:
+        with self.assertRaisesRegex(ValueError, "only be saved for exam-mode"):
+            save_exam_draft_answers(
+                self.quiz_id,
+                {0: "Correct"},
                 db_path=self.db_path,
             )
 

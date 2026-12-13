@@ -15,6 +15,7 @@ def create_study_guide_pdf(deck: dict) -> bytes:
     questions = deck.get("questions")
     if not isinstance(questions, list) or not questions:
         raise ValueError("The quiz deck must contain at least one question.")
+    source_label = deck.get("source_label", "Slide")
 
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -66,10 +67,24 @@ def create_study_guide_pdf(deck: dict) -> bytes:
     def safe_text(value: object) -> str:
         return escape(str(value)).replace("\n", "<br/>")
 
+    def source_reference(question: dict) -> str:
+        source_file = question.get("source_file", "")
+        label = source_label
+        filename_prefix = ""
+        if source_file:
+            extension = source_file.lower().rsplit(".", 1)[-1]
+            label = "Section" if extension == "docx" else "Slide"
+            filename_prefix = f"{safe_text(source_file)} · "
+        return (
+            f"Source: {filename_prefix}{safe_text(label)} "
+            f"{safe_text(question.get('slide_number', 'N/A'))}"
+        )
+
     story = [
         Paragraph("Practice Quiz Study Guide", styles["GuideTitle"]),
         Paragraph(
-            f"{len(questions)} questions | Answer key and slide references included",
+            f"{len(questions)} questions | Answer key and "
+            f"{source_label.lower()} references included",
             styles["BodyText"],
         ),
         Spacer(1, 5 * mm),
@@ -99,7 +114,7 @@ def create_study_guide_pdf(deck: dict) -> bytes:
             )
         story.append(
             Paragraph(
-                f"Source: Slide {safe_text(question.get('slide_number', 'N/A'))}",
+                source_reference(question),
                 styles["Reference"],
             )
         )
@@ -131,7 +146,7 @@ def create_study_guide_pdf(deck: dict) -> bytes:
         )
         story.append(
             Paragraph(
-                f"Source: Slide {safe_text(question.get('slide_number', 'N/A'))}",
+                source_reference(question),
                 styles["Reference"],
             )
         )

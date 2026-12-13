@@ -3,6 +3,8 @@ pypdf
 pydantic 
 python-dotenv 
 google-genai
+httpx
 chromadb
 reportlab
 python-pptx
+python-docx

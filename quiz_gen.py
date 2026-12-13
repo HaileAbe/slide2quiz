@@ -3,9 +3,63 @@ import re
 from collections import Counter
 from typing import Literal
 
+import httpx
 from pydantic import BaseModel, Field
 from google import genai
+from google.genai import errors
 from google.genai import types
+
+PRIMARY_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL = "gemini-3.6-flash"
+GENERATION_TIMEOUT_MS = 60_000
+TRANSIENT_API_ERROR_CODES = {408, 429, 500, 502, 503, 504}
+
+
+class ModelsTemporarilyUnavailableError(RuntimeError):
+    """Raised when both quiz models fail with a transient service error."""
+
+
+def _create_genai_client(api_key: str) -> genai.Client:
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=GENERATION_TIMEOUT_MS,
+            client_args={"timeout": GENERATION_TIMEOUT_MS / 1000},
+            async_client_args={"timeout": GENERATION_TIMEOUT_MS / 1000},
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+
+
+def _is_transient_generation_error(
+    error: errors.APIError | httpx.TimeoutException,
+) -> bool:
+    return isinstance(error, httpx.TimeoutException) or (
+        isinstance(error, errors.APIError)
+        and error.code in TRANSIENT_API_ERROR_CODES
+    )
+
+
+COURSE_LOGISTICS_PATTERN = re.compile(
+    r"\b("
+    r"semester project|project milestone|final milestone|"
+    r"homework assignment|weekly homework|weekly assignment|"
+    r"credit requirement|project proposal|progress test|"
+    r"submission portal|submission format|submission requirement|"
+    r"deliverables? (?:is|are|required|for submission)|"
+    r"presented and defended|team submitter|course policy|"
+    r"grading threshold|attendance requirement"
+    r")\b",
+    re.IGNORECASE,
+)
+COURSE_LOGISTICS_TOPIC_PATTERN = re.compile(
+    r"\b("
+    r"course administration|course logistics|homework|assignment|"
+    r"deadline|grading|milestone|deliverables?|submission|syllabus|"
+    r"course policy|attendance|credit requirement|progress test"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 class QuizQuestion(BaseModel):
@@ -14,22 +68,59 @@ class QuizQuestion(BaseModel):
         description="List of exactly 4 multiple-choice options"
     )
     correct_answer: str = Field(description="The exact string of the correct option")
-    explanation: str = Field(description="Brief explanation quoting or referencing the slide content")
-    slide_number: int = Field(description="The slide number where this factual answer is found")
+    explanation: str = Field(description="Brief explanation quoting or referencing the cited source content")
+    slide_number: int = Field(description="The numbered source unit where this factual answer is found")
+    source_file: str = Field(
+        default="",
+        description="Exact source filename from the cited source-unit heading, or empty when no filename is provided",
+    )
     difficulty: Literal["Easy", "Medium", "Hard"] = Field(
         description="Question difficulty: Easy, Medium, or Hard"
     )
 
+
+def _generate_content_with_fallback(
+    client: genai.Client,
+    contents: str,
+    config: types.GenerateContentConfig,
+) -> tuple[types.GenerateContentResponse, str]:
+    try:
+        response = client.models.generate_content(
+            model=PRIMARY_MODEL,
+            contents=contents,
+            config=config,
+        )
+    except (errors.APIError, httpx.TimeoutException) as error:
+        if not _is_transient_generation_error(error):
+            raise
+        try:
+            response = client.models.generate_content(
+                model=FALLBACK_MODEL,
+                contents=contents,
+                config=config,
+            )
+        except (errors.APIError, httpx.TimeoutException) as fallback_error:
+            if not _is_transient_generation_error(fallback_error):
+                raise
+            raise ModelsTemporarilyUnavailableError(
+                "Gemini is temporarily unavailable or taking too long, so the "
+                "quiz couldn't be generated. "
+                "Please wait a minute and try again."
+            ) from fallback_error
+        return response, FALLBACK_MODEL
+    return response, PRIMARY_MODEL
+
+
 def generate_quiz_question(api_key: str, context: str) -> dict:
-    """Sends retrieved slide context to Gemini with an enforced Pydantic JSON schema."""
-    client = genai.Client(api_key=api_key)
+    """Generate one question from retrieved slide text using a JSON schema."""
+    client = _create_genai_client(api_key)
     prompt = f"""You are an expert AI tutor. Based strictly on the following retrieved lecture slide context, generate 1 multiple-choice practice question with 4 options.
 
 Retrieved Slide Context:
 {context}
 """
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
+    response, _model = _generate_content_with_fallback(
+        client,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -46,17 +137,44 @@ class QuizDeck(BaseModel):
     )
 
 
+def _course_logistics_questions(
+    deck: QuizDeck,
+    requested_topic: str,
+) -> list[str]:
+    if COURSE_LOGISTICS_TOPIC_PATTERN.search(requested_topic):
+        return []
+
+    flagged = []
+    for index, question in enumerate(
+        [*deck.questions, deck.boss_battle],
+        start=1,
+    ):
+        content = " ".join(
+            [
+                question.question,
+                question.correct_answer,
+                question.explanation,
+            ]
+        )
+        if COURSE_LOGISTICS_PATTERN.search(content):
+            label = "Boss Battle" if index > len(deck.questions) else f"Question {index}"
+            flagged.append(label)
+    return flagged
+
+
 def generate_quiz_deck(
     api_key: str,
     context: str,
     num_questions: int,
     topic: str = "",
+    source_label: str = "Slide",
+    scenario_mode: bool = False,
 ) -> dict:
     """Generate a balanced quiz and a separate, harder bonus challenge."""
-    if not 5 <= num_questions <= 20:
-        raise ValueError("Quiz decks must contain between 5 and 20 questions.")
+    if not 5 <= num_questions <= 30:
+        raise ValueError("Quiz decks must contain between 5 and 30 questions.")
     if not context.strip():
-        raise ValueError("No slide text was retrieved; cannot generate a grounded quiz.")
+        raise ValueError("No source text was retrieved; cannot generate a grounded quiz.")
 
     levels = ("Easy", "Medium", "Hard")
     base_count, extra_count = divmod(num_questions, len(levels))
@@ -68,9 +186,19 @@ def generate_quiz_deck(
         f"{level}: {count}" for level, count in distribution.items()
     )
 
-    client = genai.Client(api_key=api_key)
-    requested_topic = topic.strip() or "the main subject concepts in the slides"
-    prompt = f"""You are an expert university-level exam writer. Generate a high-quality practice quiz based strictly on the retrieved lecture slide context.
+    client = _create_genai_client(api_key)
+    requested_topic = topic.strip() or "the main subject concepts in the source"
+    scenario_instructions = ""
+    if scenario_mode:
+        scenario_instructions = f"""
+Scenario Lab requirements for every regular question:
+- Frame the question as a short, clearly hypothetical real-world situation with a role, goal, and relevant constraint.
+- Ask the student to choose the best action or decision, applying the cited course concept rather than recalling a definition.
+- Keep scenarios concise and varied. Invent only scenario details; the concepts and correct choice must be supported by the retrieved source.
+- Make all four options plausible actions, with exactly one best-supported choice.
+- Do not imply a hypothetical scenario is a documented real event.
+"""
+    prompt = f"""You are an expert university-level exam writer. Generate a high-quality practice quiz based strictly on the retrieved source context.
 
 Student's requested topic: {requested_topic}
 Requested question count: {num_questions}
@@ -78,44 +206,60 @@ Difficulty distribution: {distribution_text}.
 
 Quality requirements:
 - Test important subject concepts, principles, methods, mechanisms, and relationships. Prefer application, interpretation, comparison, and reasoning over simple fact lookup.
-- Do not ask about course administration or logistics, including grading thresholds, deadlines, team sizes, course policies, or slide numbers, unless the student's requested topic explicitly asks about those details.
-- Never ask questions whose answer is merely "According to slide N..." or asks the student to recall where something appeared.
+- Do not ask about course administration or logistics, including grading thresholds, deadlines, team sizes, course policies, or source-unit numbers, unless the student's requested topic explicitly asks about those details.
+- Never ask questions whose answer is merely "According to {source_label.lower()} N..." or asks the student to recall where something appeared.
 - Each distractor must be plausible to a student who partly misunderstands the concept. Avoid jokes, obviously unrelated choices, duplicates, and choices that are distinguishable only by length or wording.
 - Ensure exactly one defensible correct answer. The answer must match one option exactly.
-- Give a concise explanation that explains the underlying concept and is supported by its cited slide.
+- Give a concise explanation that explains the underlying concept and is supported by its cited source unit.
+- For each regular question and the Boss Battle, return the exact source filename shown in its source-unit heading as source_file. If a heading has no filename, return an empty source_file.
+- Match source_file and slide_number to the same source-unit heading. Never combine a filename from one unit with the number from another.
 - Use only evidence in the retrieved context; do not infer missing facts or invent content.
 - Generate exactly {num_questions} distinct questions, using this difficulty distribution: {distribution_text}.
 - If the context does not contain enough substantive subject matter to make {num_questions} good questions, return only the number that can be supported. Do not pad the quiz with trivial or administrative questions.
-- Also generate one separate Boss Battle bonus question. Make it a difficult scenario requiring the student to connect at least two important concepts supported by the same cited slide. It must still be answerable using only the provided context. Do not count it among the {num_questions} regular questions.
+- Also generate one separate Decision-Maker Boss Battle bonus question. Put the student in a realistic role with a concrete goal and constraint, then ask what they should do next. Make the student apply and connect at least two important concepts supported by the same cited {source_label.lower()}. Create a clearly hypothetical scenario; do not present invented details as a real case or facts from the source. Keep all information needed to choose the best action in the scenario or retrieved context. Make all four actions plausible, with exactly one best-supported choice. Do not count it among the {num_questions} regular questions.
 
-Every question must include exactly 4 distinct options, one correct answer, an evidence-based explanation, the source slide number, and a difficulty of Easy, Medium, or Hard. Easy tests core understanding, Medium applies a concept to a new example, and Hard requires analysis or connecting concepts.
+{scenario_instructions}
+Every regular question and the Boss Battle must include exactly 4 distinct options, one correct answer, an evidence-based explanation, the cited source-unit number and source_file, and a difficulty of Easy, Medium, or Hard. Easy tests core understanding, Medium applies a concept to a new example, and Hard requires analysis or connecting concepts.
 The Boss Battle must have difficulty Hard.
 
-Retrieved Slide Context:
+Retrieved Source Context:
 {context}
 """
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
+    request_config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=QuizDeck,
+        temperature=0.4,
+    )
+    response, model = _generate_content_with_fallback(
+        client,
         contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=QuizDeck,
-            temperature=0.4,
-        )
+        config=request_config,
     )
     if not response.text:
         raise ValueError("Gemini returned an empty quiz response.")
 
     deck = QuizDeck.model_validate_json(response.text)
-    if len(deck.questions) != num_questions:
+    flagged_questions = _course_logistics_questions(deck, topic.strip())
+    if flagged_questions:
         raise ValueError(
-            f"The slides support only {len(deck.questions)} suitable questions, "
-            f"but {num_questions} were requested. Try a broader topic or upload "
-            "slides with more subject content."
+            "This quiz draft focused on course logistics instead of subject "
+            "concepts. Try a more specific topic or upload material focused "
+            "on the concepts you want to practice."
         )
 
-    available_slide_numbers = {
-        int(number) for number in re.findall(r"--- Slide (\d+) ---", context)
+    if len(deck.questions) != num_questions:
+        raise ValueError(
+            f"I couldn't create {num_questions} useful questions from the "
+            "selected material. Try a more specific topic or upload more "
+            "course content."
+        )
+
+    available_sources = {
+        (int(number), source_file or "")
+        for number, source_file in re.findall(
+            r"--- (?:Slide|Section) (\d+)(?: \| source_file: (.*?))? ---",
+            context,
+        )
     }
     for index, question in enumerate(deck.questions, start=1):
         if not question.question.strip() or not question.explanation.strip():
@@ -132,9 +276,10 @@ Retrieved Slide Context:
             raise ValueError(
                 f"Question {index} correct answer is not one of its options."
             )
-        if question.slide_number not in available_slide_numbers:
+        if (question.slide_number, question.source_file) not in available_sources:
             raise ValueError(
-                f"Question {index} cites slide {question.slide_number}, "
+                f"Question {index} cites {source_label.lower()} "
+                f"{question.slide_number} from {question.source_file!r}, "
                 "which was not included in the retrieved context."
             )
 
@@ -153,9 +298,10 @@ Retrieved Slide Context:
         raise ValueError("The Boss Battle correct answer is not one of its options.")
     if boss_battle.difficulty != "Hard":
         raise ValueError("The Boss Battle must have Hard difficulty.")
-    if boss_battle.slide_number not in available_slide_numbers:
+    if (boss_battle.slide_number, boss_battle.source_file) not in available_sources:
         raise ValueError(
-            f"The Boss Battle cites slide {boss_battle.slide_number}, "
+            f"The Boss Battle cites {source_label.lower()} "
+            f"{boss_battle.slide_number} from {boss_battle.source_file!r}, "
             "which was not included in the retrieved context."
         )
 
@@ -169,4 +315,6 @@ Retrieved Slide Context:
             "please generate the quiz again."
         )
 
-    return deck.model_dump()
+    result = deck.model_dump()
+    result["generation_model"] = model
+    return result

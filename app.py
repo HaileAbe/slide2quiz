@@ -1,20 +1,27 @@
+import base64
 import os
+from pathlib import Path
+
 import streamlit as st
 from dotenv import load_dotenv
 
-from parser import extract_slides, extract_pptx_slides
+from parser import extract_docx_sections, extract_slides, extract_pptx_slides
 from vector_store import get_chroma_collection, index_slides, search_slides
-from quiz_gen import generate_quiz_deck
+from quiz_gen import ModelsTemporarilyUnavailableError, generate_quiz_deck
 from exporter import create_study_guide_pdf
 from progress_store import (
     create_quiz,
     get_boss_battle_attempt,
+    get_exam_draft_answers,
+    get_misconception_entries,
     get_progress_summary,
     get_quiz_attempts,
     initialize_progress_store,
     load_quiz,
     record_answer,
     record_boss_battle_answer,
+    record_exam_submission,
+    save_exam_draft_answers,
 )
 
 # 1. Load environment variables
@@ -22,9 +29,170 @@ load_dotenv()
 api_key = os.getenv("GEMINI_API_KEY")
 
 # 2. Page Configuration
-st.set_page_config(page_title="Exam Prep Agent", page_icon="📚")
-st.title("📚 Lecture-Grounded Exam Prep Agent")
-st.subheader("Turn your lecture slides into a cited practice quiz.")
+st.set_page_config(
+    page_title="Slide2Quiz",
+    page_icon=os.path.join(
+        os.path.dirname(__file__), "assets", "slide2quiz-mark.svg"
+    ),
+)
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background: #f8f3ef;
+        color: #302927;
+    }
+    .stApp header {
+        background: transparent;
+    }
+    [data-testid="stMain"] {
+        background: #f8f3ef;
+    }
+    [data-testid="stSidebar"] {
+        background: #efe5de;
+        border-right: 1px solid #e3d5cc;
+    }
+    .stMainBlockContainer {
+        max-width: 1100px;
+        padding-top: 2.25rem;
+    }
+    .stApp h1,
+    .stApp h2,
+    .stApp h3 {
+        color: #302927;
+        letter-spacing: -0.025em;
+    }
+    .stApp [data-testid="stMarkdownContainer"] p,
+    .stApp label {
+        color: #49413e;
+    }
+    .stApp [data-testid="stExpander"] details {
+        background: #fffaf7;
+        border: 1px solid #e8dcd4;
+        border-radius: 12px;
+    }
+    .stApp [data-testid="stFileUploader"] {
+        background: #fffaf7;
+        border: 1px dashed #d8b8ac;
+        border-radius: 14px;
+        padding: 0.75rem;
+    }
+    .stApp [data-testid="stFileUploaderDropzoneInstructions"] {
+        display: none;
+    }
+    .stApp [data-testid="stFileUploader"] [data-testid="stBaseButton-secondary"] {
+        background: #b86153;
+        border: 1px solid #b86153;
+        border-radius: 10px;
+        color: #fffaf7;
+        font-size: 1.05rem;
+        font-weight: 600;
+        min-height: 3.25rem;
+        padding: 0.8rem 1.5rem;
+    }
+    .stApp [data-testid="stFileUploader"] [data-testid="stBaseButton-secondary"]:hover {
+        background: #9f4d42;
+        border-color: #9f4d42;
+        color: #fffaf7;
+    }
+    .stApp [data-testid="stFileUploader"] [data-testid="stBaseButton-secondary"] p {
+        font-size: 1.1rem;
+        font-weight: 700;
+    }
+    .stApp [data-testid="stBaseButton-primary"] button {
+        background: #b86153;
+        border: 1px solid #b86153;
+        border-radius: 10px;
+        color: #fffaf7;
+    }
+    .stApp [data-testid="stBaseButton-primary"] button:hover {
+        background: #9f4d42;
+        border-color: #9f4d42;
+        color: #fffaf7;
+    }
+    .stApp [data-testid="stBaseButton-secondary"] button {
+        border-color: #d7c5bb;
+        border-radius: 10px;
+        color: #55413b;
+    }
+    .stApp input,
+    .stApp textarea {
+        border-radius: 9px;
+    }
+    .stApp [role="radiogroup"] label {
+        border-radius: 8px;
+    }
+    .brand-kicker {
+        color: #a65347;
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        margin-bottom: -0.5rem;
+        text-transform: uppercase;
+    }
+    .brand-header {
+        align-items: center;
+        display: flex;
+        gap: 1rem;
+        margin-bottom: 0.5rem;
+    }
+    .brand-header img {
+        flex: 0 0 64px;
+        height: 64px;
+        width: 64px;
+    }
+    .brand-title {
+        color: #302927;
+        font-size: clamp(2.25rem, 5vw, 3.5rem);
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        line-height: 1.1;
+        margin: 0;
+    }
+    .brand-subtitle {
+        color: #6d5b54;
+        font-size: 1.15rem;
+        line-height: 1.6;
+        margin: -1rem 0 2rem;
+        max-width: 46rem;
+    }
+    .stMainBlockContainer > div[data-testid="stVerticalBlock"] {
+        min-height: calc(100vh - 6rem);
+        display: flex;
+        flex-direction: column;
+    }
+    .stMainBlockContainer > div[data-testid="stVerticalBlock"]
+    > div[data-testid="stElementContainer"]:has(.app-footer) {
+        margin-top: auto;
+    }
+    .app-footer {
+        border-top: 1px solid #e3d5cc;
+        color: #82736d;
+        font-size: 0.8rem;
+        padding-top: 1rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+logo_path = Path(__file__).parent / "assets" / "slide2quiz-mark.svg"
+logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
+st.markdown(
+    f"""
+    <div class="brand-header">
+      <img src="data:image/svg+xml;base64,{logo_data}" alt="Slide2Quiz mascot">
+      <div>
+        <div class="brand-kicker">Your course materials, made practical</div>
+        <h1 class="brand-title">Slide2Quiz</h1>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+st.markdown(
+    "<p class=\"brand-subtitle\">Less rereading. More ‘I get it now.’</p>",
+    unsafe_allow_html=True,
+)
 
 # 3. Session State Initialization
 if "current_deck" not in st.session_state:
@@ -42,6 +210,20 @@ def init_chroma():
     return get_chroma_collection()
 
 collection = init_chroma()
+
+
+def source_citation(question: dict, default_label: str) -> str:
+    source_file = question.get("source_file", "")
+    source_label = default_label
+    if source_file:
+        extension = source_file.lower().rsplit(".", 1)[-1]
+        source_label = "Section" if extension == "docx" else "Slide"
+        return (
+            f"{source_file} · {source_label} "
+            f"{question.get('slide_number', 'N/A')}"
+        )
+    return f"{source_label} {question.get('slide_number', 'N/A')}"
+
 
 # 5. Persistent Study Progress
 progress = get_progress_summary()
@@ -107,56 +289,176 @@ with st.expander("Study Progress History"):
     else:
         st.info("Your completed quiz activity will appear here.")
 
-# 5. File Uploader Widget
-uploaded_file = st.file_uploader("Upload Lecture Slide Deck (PDF or PowerPoint)", type=["pdf", "pptx"])
+with st.expander("🧠 Misconception Museum"):
+    st.caption(
+        "A review shelf of answers you missed, with the correct answer and "
+        "source. It records mistakes; it does not guess why they happened."
+    )
+    misconception_entries = get_misconception_entries()
+    if misconception_entries:
+        for entry in misconception_entries:
+            citation = source_citation(
+                {
+                    "source_file": entry.get("source_file", ""),
+                    "slide_number": entry["source_number"],
+                },
+                entry["source_label"],
+            )
+            st.markdown(f"**{entry['topic']} · {citation}**")
+            st.write(entry["question"])
+            st.error(
+                "Missed answer"
+                + ("s" if entry["miss_count"] > 1 else "")
+                + ": "
+                + "; ".join(entry["wrong_answers"])
+            )
+            st.success(f"Correct answer: {entry['correct_answer']}")
+            st.write(f"**Why:** {entry['explanation']}")
+            if entry["miss_count"] > 1:
+                st.caption(f"Missed {entry['miss_count']} times in this quiz.")
+            st.markdown("---")
+    else:
+        st.info("No missed answers yet. Your review shelf will appear here.")
 
-if uploaded_file is not None:
-    if "indexed_file" not in st.session_state or st.session_state.indexed_file != uploaded_file.name:
-        if uploaded_file.name.lower().endswith(".pptx"):
-            slides = extract_pptx_slides(uploaded_file)
+# 5. File Uploader Widget
+uploaded_files = st.file_uploader(
+    "Upload lecture files",
+    type=["pdf", "pptx", "docx"],
+    accept_multiple_files=True,
+)
+st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
+
+if uploaded_files:
+    upload_signature = tuple((file.name, file.size) for file in uploaded_files)
+    if st.session_state.get("indexed_upload_signature") != upload_signature:
+        source_units = []
+        files_without_text = []
+        for uploaded_file in uploaded_files:
+            file_extension = uploaded_file.name.lower().rsplit(".", 1)[-1]
+            source_label = "Section" if file_extension == "docx" else "Slide"
+            if file_extension == "pptx":
+                extracted_units = extract_pptx_slides(uploaded_file)
+            elif file_extension == "docx":
+                extracted_units = extract_docx_sections(uploaded_file)
+            else:
+                extracted_units = extract_slides(uploaded_file)
+
+            if not extracted_units:
+                files_without_text.append(uploaded_file.name)
+                continue
+            source_units.extend(
+                {
+                    **unit,
+                    "source_file": uploaded_file.name,
+                    "source_label": source_label,
+                }
+                for unit in extracted_units
+            )
+
+        if source_units:
+            index_slides(collection, source_units)
+            st.session_state.indexed_upload_signature = upload_signature
+            st.session_state.total_slides = len(source_units)
+            st.session_state.indexed_source_files = [
+                file.name
+                for file in uploaded_files
+                if file.name not in files_without_text
+            ]
+            source_labels = {
+                unit["source_label"] for unit in source_units
+            }
+            st.session_state.indexed_source_label = (
+                source_labels.pop() if len(source_labels) == 1 else "source unit"
+            )
+            st.success(
+                f"Indexed {len(source_units)} source units from "
+                f"{len(uploaded_files) - len(files_without_text)} files."
+            )
+            if files_without_text:
+                st.warning(
+                    "No readable text was found in: "
+                    + ", ".join(files_without_text)
+                )
         else:
-            slides = extract_slides(uploaded_file)
-        index_slides(collection, slides)
-        st.session_state.indexed_file = uploaded_file.name
-        st.session_state.total_slides = len(slides)
-        st.success(f"{len(slides)} slides indexed successfully!")
+            st.error(
+                "No readable text was found in the selected files. "
+                "Try text-based PDFs, PowerPoint slides, or Word documents."
+            )
+
+    uploads_indexed = (
+        st.session_state.get("indexed_upload_signature") == upload_signature
+    )
+    if uploads_indexed:
+        st.caption("Selected files: " + ", ".join(st.session_state.indexed_source_files))
 
     col1, col2 = st.columns([3, 1])
     with col1:
         topic_query = st.text_input("Enter topic or leave blank for general quiz:", placeholder="e.g., State Space Search")
     with col2:
-        num_qs = st.slider("Questions", 5, 20, 5)
+        num_qs = st.slider("Questions", 5, 30, 5)
     st.caption("The quiz includes a balanced mix of Easy, Medium, and Hard questions.")
+    selected_path = st.radio(
+        "Choose how you want to study",
+        ["Practice Quiz", "Exam Simulation", "Scenario Lab"],
+        horizontal=True,
+        captions=[
+            "Regular questions with feedback after each answer.",
+            "Regular questions; see results after submitting the whole quiz.",
+            "Real-world decision scenarios with feedback after each answer.",
+        ],
+        help=(
+            "Scenario Lab uses short hypothetical situations to practice applying "
+            "concepts from your uploaded material."
+        ),
+    )
+    study_modes = {
+        "Practice Quiz": "practice",
+        "Exam Simulation": "exam",
+        "Scenario Lab": "scenario_lab",
+    }
     
-    if st.button("Prepare Practice Quiz Deck"):
+    if st.button(f"Prepare {selected_path}", disabled=not uploads_indexed):
         if not api_key:
             st.error("Missing GEMINI_API_KEY in .env!")
         else:
-            with st.spinner(f"Retrieving slides & generating {num_qs} questions..."):
+            with st.spinner(f"Retrieving source content & generating {num_qs} questions..."):
                 try:
                     context = search_slides(
                         collection,
                         topic_query,
                         st.session_state.total_slides,
                         num_qs,
+                        source_label=st.session_state.indexed_source_label,
                     )
                     deck = generate_quiz_deck(
                         api_key,
                         context,
                         num_qs,
                         topic=topic_query,
+                        source_label=st.session_state.indexed_source_label,
+                        scenario_mode=selected_path == "Scenario Lab",
                     )
-                    quiz_id = create_quiz(deck, topic_query, uploaded_file.name)
+                    deck["study_mode"] = study_modes[selected_path]
+                    deck["source_label"] = st.session_state.indexed_source_label
+                    deck["source_files"] = st.session_state.indexed_source_files
+                    quiz_id = create_quiz(
+                        deck,
+                        topic_query,
+                        ", ".join(st.session_state.indexed_source_files),
+                    )
                     st.session_state.current_deck = deck
                     st.session_state.current_quiz_id = quiz_id
                     st.session_state.quiz_mode = "initial"
                     st.session_state.retrieved_content = context
+                except ModelsTemporarilyUnavailableError as error:
+                    st.warning(str(error))
                 except Exception as e:
                     st.error(f"Error generating quiz deck: {e}")
 
 # 6. Render Quiz Deck
 if st.session_state.current_deck and st.session_state.current_quiz_id:
     deck = st.session_state.current_deck.get("questions", [])
+    source_label = st.session_state.current_deck.get("source_label", "Slide")
     attempts_by_question = get_quiz_attempts(st.session_state.current_quiz_id)
     first_attempt_results = [
         attempts[0]
@@ -181,16 +483,14 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
             st.success("All missed questions have been answered correctly.")
         for idx in missed_questions:
             quiz = deck[idx]
-            st.markdown(
-                f"### Q{idx+1} · {quiz.get('difficulty', 'N/A')}: "
-                f"{quiz['question']}"
-            )
+            st.caption(f"Q{idx+1} · {quiz.get('difficulty', 'N/A')}")
+            st.markdown(f"**{quiz['question']}**")
             previous_attempts = attempts_by_question[idx]
             st.caption(
                 f"Previous answer: {previous_attempts[-1]['selected_answer']}"
             )
             choice = st.radio(
-                f"Choose an answer for retry Q{idx+1}:",
+                f"Select one answer:",
                 quiz["options"],
                 index=None,
                 key=(
@@ -216,9 +516,159 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                     st.error(f"Could not save retry answer: {error}")
             with st.popover(f"View explanation for Q{idx+1}"):
                 st.write(f"**Explanation:** {quiz['explanation']}")
-                st.caption(f"Source: Slide {quiz['slide_number']}")
+                st.caption(f"Source: {source_citation(quiz, source_label)}")
+    elif st.session_state.current_deck.get("study_mode") == "exam":
+        exam_draft = get_exam_draft_answers(st.session_state.current_quiz_id)
+        exam_submitted = bool(deck) and first_answered == len(deck)
+        st.markdown(f"### Exam Mode ({len(deck)} Questions)")
+
+        if exam_submitted:
+            accuracy = first_correct / len(deck)
+            st.progress(1.0, text=f"{len(deck)} of {len(deck)} submitted")
+            st.metric("Exam score", f"{first_correct} / {len(deck)}")
+            if accuracy >= 0.8:
+                st.success("Readiness estimate: Strong performance on this quiz.")
+            elif accuracy >= 0.5:
+                st.info("Readiness estimate: Developing; review missed topics.")
+            else:
+                st.warning("Readiness estimate: Needs more review.")
+            st.caption(
+                "This is a rough quiz-based indicator, not a guarantee of exam readiness."
+            )
+        else:
+            st.progress(
+                len(exam_draft) / len(deck) if deck else 0,
+                text=f"{len(exam_draft)} of {len(deck)} answered",
+            )
+            st.info(
+                "Your answers are saved as you go. Submit the whole exam to see "
+                "your score and explanations."
+            )
+
+        selected_exam_answers = {}
+        for idx, quiz in enumerate(deck):
+            st.caption(f"Q{idx+1} · {quiz.get('difficulty', 'N/A')}")
+            st.markdown(f"**{quiz['question']}**")
+            if exam_submitted:
+                answer = attempts_by_question[idx][0]
+                if answer["is_correct"]:
+                    st.success("Correct.")
+                else:
+                    st.error(f"Your answer: {answer['selected_answer']}")
+                st.write(f"Correct answer: **{quiz['correct_answer']}**")
+                st.write(f"**Explanation:** {quiz['explanation']}")
+                st.caption(f"Source: {source_citation(quiz, source_label)}")
+            else:
+                previous_draft = exam_draft.get(idx)
+                initial_index = (
+                    quiz["options"].index(previous_draft)
+                    if previous_draft in quiz["options"]
+                    else None
+                )
+                choice = st.radio(
+                    f"Select one answer:",
+                    quiz["options"],
+                    index=initial_index,
+                    key=f"exam_choice_{st.session_state.current_quiz_id}_{idx}",
+                )
+                if choice is not None:
+                    selected_exam_answers[idx] = choice
+            st.markdown("---")
+
+        if exam_submitted:
+            if missed_questions and st.button(
+                f"Review missed questions ({len(missed_questions)})"
+            ):
+                st.session_state.quiz_mode = "retry"
+                st.rerun()
+
+            try:
+                study_guide_pdf = create_study_guide_pdf(
+                    st.session_state.current_deck
+                )
+                st.download_button(
+                    "Download Study Guide (PDF)",
+                    data=study_guide_pdf,
+                    file_name="practice_quiz_study_guide.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as error:
+                st.error(f"Could not create the PDF study guide: {error}")
+
+            boss_battle = st.session_state.current_deck.get("boss_battle")
+            if boss_battle:
+                st.markdown("### ⚔️ Boss Battle · Bonus Challenge")
+                st.caption(
+                    "Connect the ideas and take your shot. This challenge is "
+                    "separate from your exam score."
+                )
+                boss_attempt = get_boss_battle_attempt(
+                    st.session_state.current_quiz_id
+                )
+                st.markdown(boss_battle["question"])
+                if boss_attempt is None:
+                    boss_choice = st.radio(
+                        "Choose your answer for the Boss Battle:",
+                        boss_battle["options"],
+                        index=None,
+                        key=(
+                            f"boss_choice_unselected_"
+                            f"{st.session_state.current_quiz_id}"
+                        ),
+                    )
+                    submit_boss_battle = st.button(
+                        "Take on the Boss Battle",
+                        key=f"boss_submit_{st.session_state.current_quiz_id}",
+                        disabled=boss_choice is None,
+                    )
+                    if submit_boss_battle and boss_choice is not None:
+                        try:
+                            record_boss_battle_answer(
+                                st.session_state.current_quiz_id,
+                                boss_choice,
+                            )
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(f"Could not save Boss Battle answer: {error}")
+                else:
+                    if boss_attempt["is_correct"]:
+                        st.success("Boss defeated! You connected the concepts.")
+                    else:
+                        st.error(
+                            f"The Boss wins this round. Your answer: "
+                            f"{boss_attempt['selected_answer']}"
+                        )
+                    st.write(f"Boss answer: **{boss_battle['correct_answer']}**")
+                    st.write(f"**Why:** {boss_battle['explanation']}")
+                    st.caption(
+                        f"Source: {source_citation(boss_battle, source_label)}"
+                    )
+        else:
+            save_exam_draft_answers(
+                st.session_state.current_quiz_id,
+                selected_exam_answers,
+            )
+            submit_exam = st.button(
+                "Submit Exam",
+                key=f"submit_exam_{st.session_state.current_quiz_id}",
+                disabled=len(selected_exam_answers) != len(deck),
+            )
+            if submit_exam:
+                try:
+                    record_exam_submission(
+                        st.session_state.current_quiz_id,
+                        selected_exam_answers,
+                    )
+                    st.rerun()
+                except ValueError as error:
+                    st.error(f"Could not submit exam: {error}")
     else:
-        st.markdown(f"### Practice Quiz ({len(deck)} Questions)")
+        quiz_title = (
+            "Scenario Lab"
+            if st.session_state.current_deck.get("study_mode") == "scenario_lab"
+            else "Practice Quiz"
+        )
+        st.markdown(f"### {quiz_title} ({len(deck)} Questions)")
         st.progress(
             first_answered / len(deck) if deck else 0,
             text=f"{first_answered} of {len(deck)} answered",
@@ -255,14 +705,12 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
             st.error(f"Could not create the PDF study guide: {e}")
 
         for idx, quiz in enumerate(deck):
-            st.markdown(
-                f"### Q{idx+1} · {quiz.get('difficulty', 'N/A')}: "
-                f"{quiz['question']}"
-            )
+            st.caption(f"Q{idx+1} · {quiz.get('difficulty', 'N/A')}")
+            st.markdown(f"**{quiz['question']}**")
             question_attempts = attempts_by_question.get(idx, [])
             if not question_attempts:
                 choice = st.radio(
-                    f"Choose an answer for Q{idx+1}:",
+                    f"Select one answer:",
                     quiz["options"],
                     index=None,
                     key=(
@@ -290,8 +738,8 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                 if first_answer["is_correct"]:
                     st.success("Correct on the first attempt.")
                 else:
-                    st.error(
-                        f"Incorrect on the first attempt. Your answer: "
+                    st.warning(
+                        f"Not quite yet. Your first answer: "
                         f"{first_answer['selected_answer']}"
                     )
                 st.write(f"Correct answer: **{quiz['correct_answer']}**")
@@ -302,9 +750,9 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                         f"{'correct' if question_attempts[-1]['is_correct'] else 'incorrect'}"
                     )
 
-            with st.popover(f"View Slide Citation & Explanation (Q{idx+1})"):
+            with st.popover(f"View Source Citation & Explanation (Q{idx+1})"):
                 st.write(f"**Explanation:** {quiz['explanation']}")
-                st.caption(f"Source: Slide {quiz['slide_number']}")
+                st.caption(f"Source: {source_citation(quiz, source_label)}")
             st.markdown("---")
 
         if first_answered == len(deck) and deck:
@@ -355,6 +803,10 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                         f"Boss answer: **{boss_battle['correct_answer']}**"
                     )
                     st.write(f"**Why:** {boss_battle['explanation']}")
-                    st.caption(f"Source: Slide {boss_battle['slide_number']}")
-st.markdown("___")
-st.caption("Created by Abebe, Bilal, Matilda, and Onur")
+                    st.caption(
+                        f"Source: {source_citation(boss_battle, source_label)}"
+                    )
+st.markdown(
+    '<div class="app-footer">Created by Abebe, Bilal, Matilda, and Onur</div>',
+    unsafe_allow_html=True,
+)

@@ -3,7 +3,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from quiz_gen import generate_quiz_deck
+import httpx
+from google.genai.errors import APIError
+
+from quiz_gen import (
+    FALLBACK_MODEL,
+    PRIMARY_MODEL,
+    ModelsTemporarilyUnavailableError,
+    generate_quiz_deck,
+)
 
 
 def make_deck(levels: list[str]) -> dict:
@@ -15,6 +23,7 @@ def make_deck(levels: list[str]) -> dict:
                 "correct_answer": "Option A",
                 "explanation": "Supported by the lecture slides.",
                 "slide_number": 1,
+                "source_file": "",
                 "difficulty": level,
             }
             for index, level in enumerate(levels, start=1)
@@ -25,6 +34,7 @@ def make_deck(levels: list[str]) -> dict:
             "correct_answer": "Option A",
             "explanation": "The slide supports this combined application.",
             "slide_number": 1,
+            "source_file": "",
             "difficulty": "Hard",
         },
     }
@@ -53,10 +63,173 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertEqual(len(result["questions"]), 10)
         self.assertEqual(result["questions"][0]["difficulty"], "Easy")
         self.assertEqual(result["boss_battle"]["difficulty"], "Hard")
+        self.assertEqual(result["generation_model"], PRIMARY_MODEL)
+
+    def test_uses_fallback_model_after_transient_primary_error(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        models_used = []
+
+        def generate_content(**kwargs):
+            models_used.append(kwargs["model"])
+            if kwargs["model"] == PRIMARY_MODEL:
+                raise APIError(503, {"message": "Service unavailable"})
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+            )
+
+        self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
+        self.assertEqual(result["generation_model"], FALLBACK_MODEL)
+
+    def test_uses_fallback_model_after_primary_timeout(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        models_used = []
+
+        def generate_content(**kwargs):
+            models_used.append(kwargs["model"])
+            if kwargs["model"] == PRIMARY_MODEL:
+                raise httpx.ReadTimeout("Request timed out")
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client) as client_factory:
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+            )
+
+        client_options = client_factory.call_args.kwargs["http_options"]
+        self.assertEqual(client_options.timeout, 60_000)
+        self.assertEqual(client_options.client_args["timeout"], 60)
+        self.assertEqual(client_options.async_client_args["timeout"], 60)
+        self.assertEqual(client_options.retry_options.attempts, 1)
+        self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
+        self.assertEqual(result["generation_model"], FALLBACK_MODEL)
+
+    def test_does_not_fallback_after_non_transient_primary_error(self) -> None:
+        models_used = []
+
+        def generate_content(**kwargs):
+            models_used.append(kwargs["model"])
+            raise APIError(400, {"message": "Invalid request"})
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaises(APIError):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
+                )
+
+        self.assertEqual(models_used, [PRIMARY_MODEL])
+
+    def test_reports_friendly_error_when_both_models_are_busy(self) -> None:
+        models_used = []
+
+        def generate_content(**kwargs):
+            models_used.append(kwargs["model"])
+            raise APIError(503, {"message": "Service unavailable"})
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(
+                ModelsTemporarilyUnavailableError,
+                "wait a minute and try again",
+            ):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
+                )
+
+        self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
+
+    def test_rejects_quiz_that_contains_course_logistics_without_retry(self) -> None:
+        rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        rejected_deck["questions"][0]["question"] = (
+            "Which semester project deliverables are required for submission?"
+        )
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(rejected_deck)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "focused on course logistics"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nConcept content",
+                    5,
+                )
+
+    def test_returns_actionable_message_when_source_cannot_support_count(self) -> None:
+        deck_data = make_deck(["Easy"])
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(
+                ValueError,
+                "couldn't create 5 useful questions from the selected material",
+            ):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nConcept content",
+                    5,
+                )
+
+    def test_allows_course_logistics_when_explicitly_requested(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        deck_data["questions"][0]["question"] = (
+            "Which semester project deliverables are required for submission?"
+        )
+        response = SimpleNamespace(text=json.dumps(deck_data))
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: response
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nCourse content",
+                5,
+                topic="semester project deliverables",
+            )
+
+        self.assertEqual(len(result["questions"]), 5)
 
     def test_rejects_question_count_outside_supported_range(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
-            with self.assertRaisesRegex(ValueError, "between 5 and 20"):
+            with self.assertRaisesRegex(ValueError, "between 5 and 30"):
                 generate_quiz_deck("test-key", "Slide text", 4)
         client.assert_not_called()
 
@@ -104,12 +277,103 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertIn("application, interpretation, comparison, and reasoning", prompt)
         self.assertIn("course administration or logistics", prompt)
         self.assertIn("plausible", prompt)
-        self.assertIn("separate Boss Battle bonus question", prompt)
-        self.assertIn("at least two important concepts", prompt)
+        self.assertIn("Decision-Maker Boss Battle", prompt)
+        self.assertIn("realistic role with a concrete goal and constraint", prompt)
+        self.assertIn("apply and connect at least two important concepts", prompt)
+        self.assertIn("clearly hypothetical scenario", prompt)
+        self.assertIn("four actions plausible", prompt)
+
+    def test_scenario_mode_requires_realistic_application_scenarios(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        captured_prompt = {}
+
+        def generate_content(**kwargs):
+            captured_prompt["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nConcept content",
+                5,
+                scenario_mode=True,
+            )
+
+        prompt = captured_prompt["contents"]
+        self.assertIn("Scenario Lab requirements for every regular question", prompt)
+        self.assertIn("hypothetical real-world situation with a role, goal", prompt)
+        self.assertIn("choose the best action or decision", prompt)
+        self.assertIn("concepts and correct choice must be supported", prompt)
+
+    def test_generates_and_validates_section_citations(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Section 1 ---\nDocument section text",
+                5,
+                source_label="Section",
+            )
+
+        self.assertEqual(len(result["questions"]), 5)
+
+    def test_validates_file_name_with_source_unit_citation(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        for question in deck_data["questions"]:
+            question["source_file"] = "lecture-a.pdf"
+        deck_data["boss_battle"]["source_file"] = "lecture-b.docx"
+        context = (
+            "--- Slide 1 | source_file: lecture-a.pdf ---\nSlide content\n\n"
+            "--- Section 1 | source_file: lecture-b.docx ---\nSection content"
+        )
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck("test-key", context, 5)
+
+        self.assertEqual(result["questions"][0]["source_file"], "lecture-a.pdf")
+        self.assertEqual(result["boss_battle"]["source_file"], "lecture-b.docx")
+
+    def test_rejects_source_file_not_matching_cited_unit(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        deck_data["questions"][0]["source_file"] = "other.pdf"
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "not included"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 | source_file: lecture.pdf ---\nSlide text",
+                    5,
+                )
 
     def test_rejects_empty_context(self) -> None:
         with patch("quiz_gen.genai.Client") as client:
-            with self.assertRaisesRegex(ValueError, "No slide text"):
+            with self.assertRaisesRegex(ValueError, "No source text"):
                 generate_quiz_deck("test-key", "  ", 10)
         client.assert_not_called()
 
