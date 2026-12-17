@@ -184,6 +184,58 @@ class GenerateQuizDeckTests(unittest.TestCase):
                     5,
                 )
 
+    def test_rejects_course_grade_weight_question_from_user_report(self) -> None:
+        rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        rejected_deck["questions"][0]["question"] = (
+            "You are reviewing course assessment requirements for your machine "
+            "learning class. Which component carries the highest weighting "
+            "toward your final course grade?"
+        )
+        rejected_deck["questions"][0]["options"] = [
+            "Class participation",
+            "Homework assignments",
+            "Exam 1",
+            "Final Project",
+        ]
+        rejected_deck["questions"][0]["correct_answer"] = "Final Project"
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(rejected_deck)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "focused on course logistics"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nConcept content",
+                    5,
+                )
+
+    def test_rejects_logistics_terms_that_appear_only_in_options(self) -> None:
+        rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        rejected_deck["questions"][0]["question"] = (
+            "Which item appears in the source material?"
+        )
+        rejected_deck["questions"][0]["options"][0] = "Homework assignments"
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(rejected_deck)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "focused on course logistics"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nConcept content",
+                    5,
+                )
+
     def test_returns_actionable_message_when_source_cannot_support_count(self) -> None:
         deck_data = make_deck(["Easy"])
         fake_client = SimpleNamespace(

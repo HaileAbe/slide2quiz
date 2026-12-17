@@ -43,12 +43,17 @@ def _is_transient_generation_error(
 COURSE_LOGISTICS_PATTERN = re.compile(
     r"\b("
     r"semester project|project milestone|final milestone|"
-    r"homework assignment|weekly homework|weekly assignment|"
+    r"homework assignments?|weekly homework|weekly assignments?|"
     r"credit requirement|project proposal|progress test|"
     r"submission portal|submission format|submission requirement|"
     r"deliverables? (?:is|are|required|for submission)|"
     r"presented and defended|team submitter|course policy|"
-    r"grading threshold|attendance requirement"
+    r"grading threshold|attendance requirement|"
+    r"course assessment requirements?|"
+    r"(?:highest|lowest|most|least) weighting? (?:toward|for) "
+    r"(?:your )?(?:final )?course grade|"
+    r"weighting? toward (?:your )?(?:final )?course grade|"
+    r"final course grade|class participation|final project"
     r")\b",
     re.IGNORECASE,
 )
@@ -152,6 +157,7 @@ def _course_logistics_questions(
         content = " ".join(
             [
                 question.question,
+                *question.options,
                 question.correct_answer,
                 question.explanation,
             ]
@@ -206,7 +212,7 @@ Difficulty distribution: {distribution_text}.
 
 Quality requirements:
 - Test important subject concepts, principles, methods, mechanisms, and relationships. Prefer application, interpretation, comparison, and reasoning over simple fact lookup.
-- Do not ask about course administration or logistics, including grading thresholds, deadlines, team sizes, course policies, or source-unit numbers, unless the student's requested topic explicitly asks about those details.
+- Do not ask about course administration or logistics, including grading thresholds, grade weighting, course assessment requirements, deadlines, homework, project deliverables, team sizes, course policies, or source-unit numbers, unless the student's requested topic explicitly asks about those details.
 - Never ask questions whose answer is merely "According to {source_label.lower()} N..." or asks the student to recall where something appeared.
 - Each distractor must be plausible to a student who partly misunderstands the concept. Avoid jokes, obviously unrelated choices, duplicates, and choices that are distinguishable only by length or wording.
 - Ensure exactly one defensible correct answer. The answer must match one option exactly.
