@@ -168,6 +168,35 @@ def _course_logistics_questions(
     return flagged
 
 
+def _canonicalize_correct_answers(
+    deck: QuizDeck,
+) -> list[tuple[str, QuizQuestion]]:
+    unmatched: list[tuple[str, QuizQuestion]] = []
+    for index, question in enumerate(
+        [*deck.questions, deck.boss_battle],
+        start=1,
+    ):
+        normalized_answer = " ".join(question.correct_answer.split()).casefold()
+        matching_option = next(
+            (
+                option
+                for option in question.options
+                if " ".join(option.split()).casefold() == normalized_answer
+            ),
+            None,
+        )
+        if matching_option is None:
+            label = (
+                "Boss Battle"
+                if index > len(deck.questions)
+                else f"Question {index}"
+            )
+            unmatched.append((label, question))
+        else:
+            question.correct_answer = matching_option
+    return unmatched
+
+
 def generate_quiz_deck(
     api_key: str,
     context: str,
@@ -260,6 +289,57 @@ Retrieved Source Context:
             "course content."
         )
 
+    unmatched_answers = _canonicalize_correct_answers(deck)
+    if unmatched_answers:
+        mismatch_details = "\n".join(
+            f"- {label}: answer {question.correct_answer!r}; "
+            f"options {question.options!r}"
+            for label, question in unmatched_answers
+        )
+        correction_prompt = f"""{prompt}
+
+Your previous response did not pass answer-option validation:
+{mismatch_details}
+
+Return the complete corrected quiz. For each listed item, set correct_answer to exactly one of that item's options. Preserve the other questions and content where possible, and do not guess if the source does not support a correct answer.
+
+Previous response:
+{response.text}
+"""
+        response, model = _generate_content_with_fallback(
+            client,
+            contents=correction_prompt,
+            config=request_config,
+        )
+        if not response.text:
+            raise ValueError(
+                "Gemini returned an empty response while correcting the quiz."
+            )
+        deck = QuizDeck.model_validate_json(response.text)
+        flagged_questions = _course_logistics_questions(deck, topic.strip())
+        if flagged_questions:
+            raise ValueError(
+                "This quiz draft focused on course logistics instead of subject "
+                "concepts. Try a more specific topic or upload material focused "
+                "on the concepts you want to practice."
+            )
+        if len(deck.questions) != num_questions:
+            raise ValueError(
+                f"I couldn't create {num_questions} useful questions from the "
+                "selected material. Try a more specific topic or upload more "
+                "course content."
+            )
+        unmatched_answers = _canonicalize_correct_answers(deck)
+        if unmatched_answers:
+            label, _question = unmatched_answers[0]
+            if label == "Boss Battle":
+                raise ValueError(
+                    "The Boss Battle correct answer is not one of its options."
+                )
+            raise ValueError(
+                f"{label} correct answer is not one of its options."
+            )
+
     available_sources = {
         (int(number), source_file or "")
         for number, source_file in re.findall(
@@ -277,10 +357,6 @@ Retrieved Source Context:
         ):
             raise ValueError(
                 f"Question {index} must have exactly four distinct, non-empty options."
-            )
-        if question.correct_answer not in question.options:
-            raise ValueError(
-                f"Question {index} correct answer is not one of its options."
             )
         if (question.slide_number, question.source_file) not in available_sources:
             raise ValueError(
@@ -300,8 +376,6 @@ Retrieved Source Context:
         raise ValueError(
             "The Boss Battle must have exactly four distinct, non-empty options."
         )
-    if boss_battle.correct_answer not in boss_battle.options:
-        raise ValueError("The Boss Battle correct answer is not one of its options.")
     if boss_battle.difficulty != "Hard":
         raise ValueError("The Boss Battle must have Hard difficulty.")
     if (boss_battle.slide_number, boss_battle.source_file) not in available_sources:

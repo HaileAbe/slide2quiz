@@ -65,6 +65,111 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertEqual(result["boss_battle"]["difficulty"], "Hard")
         self.assertEqual(result["generation_model"], PRIMARY_MODEL)
 
+    def test_normalizes_correct_answer_case_and_whitespace(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        deck_data["questions"][0]["correct_answer"] = "  option   a "
+        calls = []
+
+        def generate_content(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["questions"][0]["correct_answer"], "Option A")
+
+    def test_retries_once_when_correct_answer_is_not_an_option(self) -> None:
+        levels = ["Easy"] * 7 + ["Medium"] * 7 + ["Hard"] * 6
+        invalid_deck = make_deck(levels)
+        invalid_deck["questions"][18]["correct_answer"] = "Not an option"
+        corrected_deck = make_deck(levels)
+        responses = [invalid_deck, corrected_deck]
+        calls = []
+
+        def generate_content(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(responses.pop(0)))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                20,
+            )
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Question 19", calls[1]["contents"])
+        self.assertEqual(
+            result["questions"][18]["correct_answer"],
+            "Option A",
+        )
+
+    def test_rejects_answer_mismatch_after_one_correction_attempt(self) -> None:
+        levels = ["Easy"] * 2 + ["Medium"] * 2 + ["Hard"]
+        invalid_deck = make_deck(levels)
+        invalid_deck["questions"][0]["correct_answer"] = "Not an option"
+        calls = []
+
+        def generate_content(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(invalid_deck))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(
+                ValueError,
+                "Question 1 correct answer is not one of its options",
+            ):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
+                )
+
+        self.assertEqual(len(calls), 2)
+
+    def test_revalidates_corrected_deck_for_course_logistics(self) -> None:
+        levels = ["Easy"] * 2 + ["Medium"] * 2 + ["Hard"]
+        invalid_deck = make_deck(levels)
+        invalid_deck["questions"][0]["correct_answer"] = "Not an option"
+        corrected_deck = make_deck(levels)
+        corrected_deck["questions"][0]["question"] = (
+            "Which semester project deliverables are required for submission?"
+        )
+        responses = [invalid_deck, corrected_deck]
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(responses.pop(0))
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            with self.assertRaisesRegex(ValueError, "focused on course logistics"):
+                generate_quiz_deck(
+                    "test-key",
+                    "--- Slide 1 ---\nSlide 1 text",
+                    5,
+                )
+
     def test_uses_fallback_model_after_transient_primary_error(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
         models_used = []
