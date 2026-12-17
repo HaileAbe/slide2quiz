@@ -274,14 +274,6 @@ Retrieved Source Context:
         raise ValueError("Gemini returned an empty quiz response.")
 
     deck = QuizDeck.model_validate_json(response.text)
-    flagged_questions = _course_logistics_questions(deck, topic.strip())
-    if flagged_questions:
-        raise ValueError(
-            "This quiz draft focused on course logistics instead of subject "
-            "concepts. Try a more specific topic or upload material focused "
-            "on the concepts you want to practice."
-        )
-
     if len(deck.questions) != num_questions:
         raise ValueError(
             f"I couldn't create {num_questions} useful questions from the "
@@ -289,19 +281,33 @@ Retrieved Source Context:
             "course content."
         )
 
+    flagged_questions = _course_logistics_questions(deck, topic.strip())
     unmatched_answers = _canonicalize_correct_answers(deck)
-    if unmatched_answers:
-        mismatch_details = "\n".join(
-            f"- {label}: answer {question.correct_answer!r}; "
-            f"options {question.options!r}"
-            for label, question in unmatched_answers
-        )
+    if flagged_questions or unmatched_answers:
+        correction_instructions = []
+        if flagged_questions:
+            correction_instructions.append(
+                "Rewrite only these items to test subject concepts, not course "
+                f"logistics: {', '.join(flagged_questions)}."
+            )
+        if unmatched_answers:
+            mismatch_details = "\n".join(
+                f"- {label}: answer {question.correct_answer!r}; "
+                f"options {question.options!r}"
+                for label, question in unmatched_answers
+            )
+            correction_instructions.append(
+                "Fix these answer-option mismatches by setting each "
+                "correct_answer to exactly one of that item's options:\n"
+                f"{mismatch_details}"
+            )
+        correction_details = "\n".join(correction_instructions)
         correction_prompt = f"""{prompt}
 
-Your previous response did not pass answer-option validation:
-{mismatch_details}
+The previous response needs these corrections:
+{correction_details}
 
-Return the complete corrected quiz. For each listed item, set correct_answer to exactly one of that item's options. Preserve the other questions and content where possible, and do not guess if the source does not support a correct answer.
+Return the complete quiz in the required schema. Preserve every unflagged question and the requested count and difficulty distribution. Keep every replacement grounded in the retrieved source, with valid citations and exactly one defensible answer. Do not guess if the source does not support a correction.
 
 Previous response:
 {response.text}
@@ -316,18 +322,18 @@ Previous response:
                 "Gemini returned an empty response while correcting the quiz."
             )
         deck = QuizDeck.model_validate_json(response.text)
+        if len(deck.questions) != num_questions:
+            raise ValueError(
+                f"I couldn't create {num_questions} useful questions from the "
+                "selected material. Try a more specific topic or upload more "
+                "course content."
+            )
         flagged_questions = _course_logistics_questions(deck, topic.strip())
         if flagged_questions:
             raise ValueError(
                 "This quiz draft focused on course logistics instead of subject "
                 "concepts. Try a more specific topic or upload material focused "
                 "on the concepts you want to practice."
-            )
-        if len(deck.questions) != num_questions:
-            raise ValueError(
-                f"I couldn't create {num_questions} useful questions from the "
-                "selected material. Try a more specific topic or upload more "
-                "course content."
             )
         unmatched_answers = _canonicalize_correct_answers(deck)
         if unmatched_answers:

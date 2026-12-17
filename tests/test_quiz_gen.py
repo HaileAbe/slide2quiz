@@ -170,6 +170,44 @@ class GenerateQuizDeckTests(unittest.TestCase):
                     5,
                 )
 
+    def test_replaces_flagged_logistics_question_without_reducing_quiz_count(self) -> None:
+        levels = ["Easy"] * 2 + ["Medium"] * 2 + ["Hard"]
+        flagged_deck = make_deck(levels)
+        flagged_deck["questions"][0]["question"] = (
+            "Which semester project deliverables are required for submission?"
+        )
+        corrected_deck = make_deck(levels)
+        corrected_deck["questions"][0]["question"] = (
+            "How does the core concept affect the system's behavior?"
+        )
+        responses = [flagged_deck, corrected_deck]
+        calls = []
+
+        def generate_content(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(responses.pop(0)))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+                scenario_mode=True,
+            )
+
+        self.assertEqual(len(result["questions"]), 5)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Question 1", calls[1]["contents"])
+        self.assertIn("Scenario Lab requirements", calls[1]["contents"])
+        self.assertEqual(
+            result["questions"][0]["question"],
+            "How does the core concept affect the system's behavior?",
+        )
+
     def test_uses_fallback_model_after_transient_primary_error(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
         models_used = []
@@ -268,17 +306,19 @@ class GenerateQuizDeckTests(unittest.TestCase):
 
         self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
 
-    def test_rejects_quiz_that_contains_course_logistics_without_retry(self) -> None:
+    def test_rejects_quiz_that_contains_course_logistics_after_retry(self) -> None:
         rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
         rejected_deck["questions"][0]["question"] = (
             "Which semester project deliverables are required for submission?"
         )
+        calls = []
+
+        def generate_content(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(rejected_deck))
+
         fake_client = SimpleNamespace(
-            models=SimpleNamespace(
-                generate_content=lambda **_kwargs: SimpleNamespace(
-                    text=json.dumps(rejected_deck)
-                )
-            )
+            models=SimpleNamespace(generate_content=generate_content)
         )
 
         with patch("quiz_gen.genai.Client", return_value=fake_client):
@@ -288,6 +328,8 @@ class GenerateQuizDeckTests(unittest.TestCase):
                     "--- Slide 1 ---\nConcept content",
                     5,
                 )
+
+        self.assertEqual(len(calls), 2)
 
     def test_rejects_course_grade_weight_question_from_user_report(self) -> None:
         rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
