@@ -5,6 +5,7 @@ python-dotenv
 google-genai
 httpx
 chromadb
+tokenizers==0.23.3
 reportlab
 python-pptx
 python-docx
