@@ -1,6 +1,11 @@
 import unittest
 
-from vector_store import index_slides, search_slides
+from vector_store import (
+    delete_chroma_collection,
+    get_chroma_collection,
+    index_slides,
+    search_slides,
+)
 
 
 class FakeCollection:
@@ -16,6 +21,46 @@ class FakeCollection:
 
 
 class SearchSlidesTests(unittest.TestCase):
+    def test_session_collections_keep_indexing_and_deletion_isolated(self) -> None:
+        class IndexCollection:
+            def __init__(self) -> None:
+                self.documents = {}
+
+            def get(self) -> dict:
+                return {"ids": list(self.documents)}
+
+            def delete(self, ids: list[str]) -> None:
+                for document_id in ids:
+                    del self.documents[document_id]
+
+            def add(self, documents: list[str], ids: list[str], **kwargs) -> None:
+                self.documents.update(zip(ids, documents))
+
+        class Client:
+            def __init__(self) -> None:
+                self.collections = {}
+
+            def get_or_create_collection(self, name: str) -> IndexCollection:
+                return self.collections.setdefault(name, IndexCollection())
+
+            def delete_collection(self, name: str) -> None:
+                del self.collections[name]
+
+        client = Client()
+        first_session = get_chroma_collection(client, "first")
+        second_session = get_chroma_collection(client, "second")
+
+        index_slides(first_session, [{"slide_number": 1, "text": "First"}])
+        index_slides(second_session, [{"slide_number": 1, "text": "Second"}])
+
+        self.assertEqual(list(first_session.documents.values()), ["First"])
+        self.assertEqual(list(second_session.documents.values()), ["Second"])
+
+        delete_chroma_collection(client, "first")
+
+        self.assertNotIn("lecture_first", client.collections)
+        self.assertEqual(list(second_session.documents.values()), ["Second"])
+
     def test_retrieval_scales_with_quiz_size(self) -> None:
         collection = FakeCollection()
 

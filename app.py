@@ -1,12 +1,20 @@
 import base64
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
 from dotenv import load_dotenv
 
+from app_auth import is_authorized_developer
 from parser import extract_docx_sections, extract_slides, extract_pptx_slides
-from vector_store import get_chroma_collection, index_slides, search_slides
+from vector_store import (
+    delete_chroma_collection,
+    get_chroma_client,
+    get_chroma_collection,
+    index_slides,
+    search_slides,
+)
 from quiz_gen import ModelsTemporarilyUnavailableError, generate_quiz_deck
 from exporter import create_study_guide_pdf
 from progress_store import (
@@ -26,8 +34,6 @@ from progress_store import (
 
 # 1. Load environment variables
 load_dotenv()
-api_key = os.getenv("GEMINI_API_KEY")
-show_generation_details = os.getenv("SLIDE2QUIZ_DEBUG_DETAILS") == "1"
 
 # 2. Page Configuration
 st.set_page_config(
@@ -36,6 +42,27 @@ st.set_page_config(
         os.path.dirname(__file__), "assets", "slide2quiz-mark.svg"
     ),
 )
+is_logged_in = getattr(st.user, "is_logged_in", False)
+if is_logged_in:
+    user_id = getattr(st.user, "sub", None)
+    if not isinstance(user_id, str) or not user_id:
+        st.error("Google sign-in did not provide a valid account identifier.")
+        st.stop()
+else:
+    st.session_state.setdefault("guest_user_id", f"guest:{uuid4().hex}")
+    user_id = st.session_state["guest_user_id"]
+
+api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
+allowed_developer_email = st.secrets.get("DEVELOPER_EMAIL")
+developer_details_enabled = (
+    os.getenv("SLIDE2QUIZ_DEBUG_DETAILS") == "1"
+    or st.secrets.get("SLIDE2QUIZ_DEBUG_DETAILS") == "1"
+)
+show_generation_details = developer_details_enabled and is_authorized_developer(
+    st.user,
+    allowed_developer_email,
+)
+
 st.markdown(
     """
     <style>
@@ -142,6 +169,11 @@ st.markdown(
         height: 64px;
         width: 64px;
     }
+    .st-key-topbar [data-testid="stHorizontalBlock"] > div:nth-child(2)
+    [data-testid="stButton"] {
+        display: flex;
+        justify-content: flex-end;
+    }
     .brand-title {
         color: #302927;
         font-size: clamp(2.25rem, 5vw, 3.5rem);
@@ -178,18 +210,26 @@ st.markdown(
 )
 logo_path = Path(__file__).parent / "assets" / "slide2quiz-mark.svg"
 logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
-st.markdown(
-    f"""
-    <div class="brand-header">
-      <img src="data:image/svg+xml;base64,{logo_data}" alt="Slide2Quiz mascot">
-      <div>
-        <div class="brand-kicker">Your course materials, made practical</div>
-        <h1 class="brand-title">Slide2Quiz</h1>
-      </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+with st.container(key="topbar"):
+    brand_column, auth_column = st.columns([5, 1])
+    with brand_column:
+        st.markdown(
+            f"""
+            <div class="brand-header">
+              <img src="data:image/svg+xml;base64,{logo_data}" alt="Slide2Quiz mascot">
+              <div>
+                <div class="brand-kicker">Your course materials, made practical</div>
+                <h1 class="brand-title">Slide2Quiz</h1>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with auth_column:
+        if is_logged_in:
+            st.button("Sign out", key="topbar_signout", on_click=st.logout)
+        else:
+            st.button("Sign in", key="topbar_signin", on_click=st.login)
 st.markdown(
     "<p class=\"brand-subtitle\">Less rereading. More ‘I get it now.’</p>",
     unsafe_allow_html=True,
@@ -207,13 +247,20 @@ initialize_progress_store()
 
 # 4. Initialize ChromaDB
 @st.cache_resource
-def init_chroma():
-    return get_chroma_collection()
+def init_chroma_client():
+    return get_chroma_client()
 
-collection = init_chroma()
+chroma_client = init_chroma_client()
+st.session_state.setdefault("chroma_session_id", uuid4().hex)
 
 
 def clear_uploaded_files() -> None:
+    if st.session_state.pop("chroma_collection_created", False):
+        delete_chroma_collection(
+            chroma_client,
+            st.session_state["chroma_session_id"],
+        )
+    st.session_state["chroma_session_id"] = uuid4().hex
     st.session_state["upload_widget_generation"] = (
         st.session_state.get("upload_widget_generation", 0) + 1
     )
@@ -243,7 +290,7 @@ def source_citation(question: dict, default_label: str) -> str:
 
 
 # 5. Persistent Study Progress
-progress = get_progress_summary()
+progress = get_progress_summary(user_id=user_id)
 st.sidebar.markdown("### Study Progress")
 st.sidebar.metric("Quizzes saved", progress["quiz_count"])
 st.sidebar.metric("Questions answered", progress["answered_count"])
@@ -254,7 +301,13 @@ if progress["retry_count"]:
         "Retry accuracy",
         f"{progress['retry_accuracy']:.0%}",
     )
-st.sidebar.caption("Progress is stored locally on this computer (single-student demo).")
+if is_logged_in:
+    st.sidebar.caption("Progress is saved for your signed-in account on this app.")
+else:
+    st.sidebar.caption(
+        "Guest progress is temporary for this browser session. Sign in to keep "
+        "history with your account."
+    )
 
 if progress["quizzes"]:
     quiz_options = {
@@ -270,7 +323,10 @@ if progress["quizzes"]:
         options=list(quiz_options),
     )
     if st.sidebar.button("Load selected quiz"):
-        saved_quiz = load_quiz(quiz_options[selected_quiz_label])
+        saved_quiz = load_quiz(
+            quiz_options[selected_quiz_label],
+            user_id=user_id,
+        )
         if saved_quiz is None:
             st.sidebar.error("That saved quiz could not be found.")
         else:
@@ -278,64 +334,6 @@ if progress["quizzes"]:
             st.session_state.current_deck = saved_quiz["deck"]
             st.session_state.quiz_mode = "initial"
             st.rerun()
-
-with st.expander("Study Progress History"):
-    st.caption(
-        "Accuracy uses first answers only. Readiness is an estimate based on "
-        "this quiz, not a prediction of exam performance."
-    )
-    if progress["quizzes"]:
-        st.dataframe(
-            [
-                {
-                    "Date": quiz["created_at"],
-                    "Topic": quiz["topic"],
-                    "Source file": quiz["source_name"],
-                    "Answered": f"{quiz['answered_count']}/{quiz['question_count']}",
-                    "First-try accuracy": (
-                        f"{quiz['accuracy']:.0%}"
-                        if quiz["accuracy"] is not None
-                        else "Not started"
-                    ),
-                }
-                for quiz in progress["quizzes"]
-            ],
-            hide_index=True,
-            use_container_width=True,
-        )
-    else:
-        st.info("Your completed quiz activity will appear here.")
-
-with st.expander("🧠 Misconception Museum"):
-    st.caption(
-        "A review shelf of answers you missed, with the correct answer and "
-        "source. It records mistakes; it does not guess why they happened."
-    )
-    misconception_entries = get_misconception_entries()
-    if misconception_entries:
-        for entry in misconception_entries:
-            citation = source_citation(
-                {
-                    "source_file": entry.get("source_file", ""),
-                    "slide_number": entry["source_number"],
-                },
-                entry["source_label"],
-            )
-            st.markdown(f"**{entry['topic']} · {citation}**")
-            st.write(entry["question"])
-            st.error(
-                "Missed answer"
-                + ("s" if entry["miss_count"] > 1 else "")
-                + ": "
-                + "; ".join(entry["wrong_answers"])
-            )
-            st.success(f"Correct answer: {entry['correct_answer']}")
-            st.write(f"**Why:** {entry['explanation']}")
-            if entry["miss_count"] > 1:
-                st.caption(f"Missed {entry['miss_count']} times in this quiz.")
-            st.markdown("---")
-    else:
-        st.info("No missed answers yet. Your review shelf will appear here.")
 
 # 5. File Uploader Widget
 st.session_state.setdefault("upload_widget_generation", 0)
@@ -354,12 +352,21 @@ if uploaded_files and len(uploaded_files) > 1:
     )
 st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
 
+if not uploaded_files and st.session_state.get("chroma_collection_created"):
+    clear_uploaded_files()
+
 if uploaded_files:
+    collection = get_chroma_collection(
+        chroma_client,
+        st.session_state["chroma_session_id"],
+    )
+    st.session_state["chroma_collection_created"] = True
     upload_signature = tuple((file.name, file.size) for file in uploaded_files)
     if st.session_state.get("indexed_upload_signature") != upload_signature:
         if show_generation_details:
             st.session_state.pop("debug_retrieved_context", None)
             st.session_state.pop("generation_diagnostics", None)
+        index_slides(collection, [])
         source_units = []
         files_without_text = []
         with st.container(border=True):
@@ -513,6 +520,7 @@ if uploaded_files:
                         deck,
                         "",
                         ", ".join(st.session_state.indexed_source_files),
+                        user_id=user_id,
                     )
                     st.session_state.current_deck = deck
                     st.session_state.current_quiz_id = quiz_id
@@ -522,6 +530,64 @@ if uploaded_files:
                     st.warning(str(error))
                 except Exception as e:
                     st.error(f"Error generating quiz deck: {e}")
+
+with st.expander("Study Progress History"):
+    st.caption(
+        "Accuracy uses first answers only. Readiness is an estimate based on "
+        "this quiz, not a prediction of exam performance."
+    )
+    if progress["quizzes"]:
+        st.dataframe(
+            [
+                {
+                    "Date": quiz["created_at"],
+                    "Topic": quiz["topic"],
+                    "Source file": quiz["source_name"],
+                    "Answered": f"{quiz['answered_count']}/{quiz['question_count']}",
+                    "First-try accuracy": (
+                        f"{quiz['accuracy']:.0%}"
+                        if quiz["accuracy"] is not None
+                        else "Not started"
+                    ),
+                }
+                for quiz in progress["quizzes"]
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+    else:
+        st.info("Your completed quiz activity will appear here.")
+
+with st.expander("🧠 Misconception Museum"):
+    st.caption(
+        "A review shelf of answers you missed, with the correct answer and "
+        "source. It records mistakes; it does not guess why they happened."
+    )
+    misconception_entries = get_misconception_entries(user_id=user_id)
+    if misconception_entries:
+        for entry in misconception_entries:
+            citation = source_citation(
+                {
+                    "source_file": entry.get("source_file", ""),
+                    "slide_number": entry["source_number"],
+                },
+                entry["source_label"],
+            )
+            st.markdown(f"**{entry['topic']} · {citation}**")
+            st.write(entry["question"])
+            st.error(
+                "Missed answer"
+                + ("s" if entry["miss_count"] > 1 else "")
+                + ": "
+                + "; ".join(entry["wrong_answers"])
+            )
+            st.success(f"Correct answer: {entry['correct_answer']}")
+            st.write(f"**Why:** {entry['explanation']}")
+            if entry["miss_count"] > 1:
+                st.caption(f"Missed {entry['miss_count']} times in this quiz.")
+            st.markdown("---")
+    else:
+        st.info("No missed answers yet. Your review shelf will appear here.")
 
 if show_generation_details and st.session_state.get(
     "debug_extracted_source_units"
@@ -612,7 +678,10 @@ if show_generation_details and st.session_state.get(
 if st.session_state.current_deck and st.session_state.current_quiz_id:
     deck = st.session_state.current_deck.get("questions", [])
     source_label = st.session_state.current_deck.get("source_label", "Slide")
-    attempts_by_question = get_quiz_attempts(st.session_state.current_quiz_id)
+    attempts_by_question = get_quiz_attempts(
+        st.session_state.current_quiz_id,
+        user_id=user_id,
+    )
     first_attempt_results = [
         attempts[0]
         for attempts in attempts_by_question.values()
@@ -663,6 +732,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                         idx,
                         choice,
                         is_retry=True,
+                        user_id=user_id,
                     )
                     st.rerun()
                 except ValueError as error:
@@ -671,7 +741,10 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                 st.write(f"**Explanation:** {quiz['explanation']}")
                 st.caption(f"Source: {source_citation(quiz, source_label)}")
     elif st.session_state.current_deck.get("study_mode") == "exam":
-        exam_draft = get_exam_draft_answers(st.session_state.current_quiz_id)
+        exam_draft = get_exam_draft_answers(
+            st.session_state.current_quiz_id,
+            user_id=user_id,
+        )
         exam_submitted = bool(deck) and first_answered == len(deck)
         st.markdown(f"### Exam Mode ({len(deck)} Questions)")
 
@@ -756,7 +829,8 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                     "separate from your exam score."
                 )
                 boss_attempt = get_boss_battle_attempt(
-                    st.session_state.current_quiz_id
+                    st.session_state.current_quiz_id,
+                    user_id=user_id,
                 )
                 st.markdown(boss_battle["question"])
                 if boss_attempt is None:
@@ -779,6 +853,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                             record_boss_battle_answer(
                                 st.session_state.current_quiz_id,
                                 boss_choice,
+                                user_id=user_id,
                             )
                             st.rerun()
                         except ValueError as error:
@@ -800,6 +875,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
             save_exam_draft_answers(
                 st.session_state.current_quiz_id,
                 selected_exam_answers,
+                user_id=user_id,
             )
             submit_exam = st.button(
                 "Submit Exam",
@@ -811,6 +887,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                     record_exam_submission(
                         st.session_state.current_quiz_id,
                         selected_exam_answers,
+                        user_id=user_id,
                     )
                     st.rerun()
                 except ValueError as error:
@@ -882,6 +959,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                             st.session_state.current_quiz_id,
                             idx,
                             choice,
+                            user_id=user_id,
                         )
                         st.rerun()
                     except ValueError as error:
@@ -917,7 +995,8 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                     "separate from your quiz score."
                 )
                 boss_attempt = get_boss_battle_attempt(
-                    st.session_state.current_quiz_id
+                    st.session_state.current_quiz_id,
+                    user_id=user_id,
                 )
                 st.markdown(boss_battle["question"])
                 if boss_attempt is None:
@@ -940,6 +1019,7 @@ if st.session_state.current_deck and st.session_state.current_quiz_id:
                             record_boss_battle_answer(
                                 st.session_state.current_quiz_id,
                                 boss_choice,
+                                user_id=user_id,
                             )
                             st.rerun()
                         except ValueError as error:

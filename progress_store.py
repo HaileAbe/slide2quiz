@@ -26,6 +26,25 @@ def _database(db_path: str | Path) -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def _require_user_id(user_id: str) -> str:
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("A signed-in user ID is required.")
+    return user_id
+
+
+def _require_owned_quiz(
+    connection: sqlite3.Connection,
+    quiz_id: str,
+    user_id: str,
+) -> None:
+    row = connection.execute(
+        "SELECT 1 FROM quiz_sessions WHERE quiz_id = ? AND owner_id = ?",
+        (quiz_id, _require_user_id(user_id)),
+    ).fetchone()
+    if row is None:
+        raise ValueError("Quiz was not found in the progress database.")
+
+
 def initialize_progress_store(db_path: str | Path = DATABASE_PATH) -> None:
     with _database(db_path) as connection:
         connection.executescript(
@@ -35,7 +54,8 @@ def initialize_progress_store(db_path: str | Path = DATABASE_PATH) -> None:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 topic TEXT NOT NULL,
                 source_name TEXT NOT NULL,
-                questions_json TEXT NOT NULL
+                questions_json TEXT NOT NULL,
+                owner_id TEXT
             );
 
             CREATE TABLE IF NOT EXISTS question_attempts (
@@ -67,6 +87,19 @@ def initialize_progress_store(db_path: str | Path = DATABASE_PATH) -> None:
             );
             """
         )
+        connection.execute("BEGIN IMMEDIATE")
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(quiz_sessions)")
+        }
+        if "owner_id" not in columns:
+            connection.execute("ALTER TABLE quiz_sessions ADD COLUMN owner_id TEXT")
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_quiz_sessions_owner_created
+            ON quiz_sessions(owner_id, created_at DESC, quiz_id DESC)
+            """
+        )
 
 
 def create_quiz(
@@ -74,6 +107,8 @@ def create_quiz(
     topic: str,
     source_name: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> str:
     questions = deck.get("questions")
     if not isinstance(questions, list) or not questions:
@@ -83,14 +118,16 @@ def create_quiz(
     with _database(db_path) as connection:
         connection.execute(
             """
-            INSERT INTO quiz_sessions (quiz_id, topic, source_name, questions_json)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO quiz_sessions
+                (quiz_id, topic, source_name, questions_json, owner_id)
+            VALUES (?, ?, ?, ?, ?)
             """,
             (
                 quiz_id,
                 topic.strip() or "General",
                 source_name,
                 json.dumps(deck, ensure_ascii=False),
+                _require_user_id(user_id),
             ),
         )
     return quiz_id
@@ -99,8 +136,11 @@ def create_quiz(
 def get_exam_draft_answers(
     quiz_id: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[int, str]:
     with _database(db_path) as connection:
+        _require_owned_quiz(connection, quiz_id, user_id)
         rows = connection.execute(
             """
             SELECT question_index, selected_answer
@@ -117,15 +157,21 @@ def save_exam_draft_answers(
     quiz_id: str,
     answers: dict[int, str],
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> None:
+    _require_user_id(user_id)
     if not answers:
         return
 
     with _database(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         quiz_row = connection.execute(
-            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
-            (quiz_id,),
+            """
+            SELECT questions_json FROM quiz_sessions
+            WHERE quiz_id = ? AND owner_id = ?
+            """,
+            (quiz_id, _require_user_id(user_id)),
         ).fetchone()
         if quiz_row is None:
             raise ValueError("Quiz was not found in the progress database.")
@@ -164,12 +210,17 @@ def record_exam_submission(
     quiz_id: str,
     answers: dict[int, str],
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> list[dict[str, Any]]:
     with _database(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         quiz_row = connection.execute(
-            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
-            (quiz_id,),
+            """
+            SELECT questions_json FROM quiz_sessions
+            WHERE quiz_id = ? AND owner_id = ?
+            """,
+            (quiz_id, _require_user_id(user_id)),
         ).fetchone()
         if quiz_row is None:
             raise ValueError("Quiz was not found in the progress database.")
@@ -232,14 +283,20 @@ def record_exam_submission(
     return results
 
 
-def list_quizzes(db_path: str | Path = DATABASE_PATH) -> list[dict[str, Any]]:
+def list_quizzes(
+    db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
+) -> list[dict[str, Any]]:
     with _database(db_path) as connection:
         rows = connection.execute(
             """
             SELECT quiz_id, created_at, topic, source_name, questions_json
             FROM quiz_sessions
+            WHERE owner_id = ?
             ORDER BY created_at DESC, quiz_id DESC
-            """
+            """,
+            (_require_user_id(user_id),),
         ).fetchall()
 
     return [
@@ -257,15 +314,17 @@ def list_quizzes(db_path: str | Path = DATABASE_PATH) -> list[dict[str, Any]]:
 def load_quiz(
     quiz_id: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[str, Any] | None:
     with _database(db_path) as connection:
         row = connection.execute(
             """
             SELECT quiz_id, created_at, topic, source_name, questions_json
             FROM quiz_sessions
-            WHERE quiz_id = ?
+            WHERE quiz_id = ? AND owner_id = ?
             """,
-            (quiz_id,),
+            (quiz_id, _require_user_id(user_id)),
         ).fetchone()
 
     if row is None:
@@ -286,12 +345,17 @@ def record_answer(
     selected_answer: str,
     is_retry: bool = False,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[str, Any]:
     with _database(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         quiz_row = connection.execute(
-            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
-            (quiz_id,),
+            """
+            SELECT questions_json FROM quiz_sessions
+            WHERE quiz_id = ? AND owner_id = ?
+            """,
+            (quiz_id, _require_user_id(user_id)),
         ).fetchone()
         if quiz_row is None:
             raise ValueError("Quiz was not found in the progress database.")
@@ -351,8 +415,11 @@ def record_answer(
 def get_quiz_attempts(
     quiz_id: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[int, list[dict[str, Any]]]:
     with _database(db_path) as connection:
+        _require_owned_quiz(connection, quiz_id, user_id)
         rows = connection.execute(
             """
             SELECT question_index, attempt_number, selected_answer, is_correct, created_at
@@ -378,6 +445,8 @@ def get_quiz_attempts(
 
 def get_misconception_entries(
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> list[dict[str, Any]]:
     with _database(db_path) as connection:
         question_rows = connection.execute(
@@ -393,9 +462,10 @@ def get_misconception_entries(
                 qa.created_at AS missed_at
             FROM question_attempts qa
             JOIN quiz_sessions qs ON qs.quiz_id = qa.quiz_id
-            WHERE qa.is_correct = 0
+            WHERE qa.is_correct = 0 AND qs.owner_id = ?
             ORDER BY qa.created_at DESC, qs.quiz_id, qa.question_index
-            """
+            """,
+            (_require_user_id(user_id),),
         ).fetchall()
         boss_rows = connection.execute(
             """
@@ -409,9 +479,10 @@ def get_misconception_entries(
                 ba.created_at AS missed_at
             FROM boss_battle_attempts ba
             JOIN quiz_sessions qs ON qs.quiz_id = ba.quiz_id
-            WHERE ba.is_correct = 0
+            WHERE ba.is_correct = 0 AND qs.owner_id = ?
             ORDER BY ba.created_at DESC, qs.quiz_id
-            """
+            """,
+            (_require_user_id(user_id),),
         ).fetchall()
 
     entries: dict[tuple[str, int | str], dict[str, Any]] = {}
@@ -471,12 +542,17 @@ def record_boss_battle_answer(
     quiz_id: str,
     selected_answer: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[str, Any]:
     with _database(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         quiz_row = connection.execute(
-            "SELECT questions_json FROM quiz_sessions WHERE quiz_id = ?",
-            (quiz_id,),
+            """
+            SELECT questions_json FROM quiz_sessions
+            WHERE quiz_id = ? AND owner_id = ?
+            """,
+            (quiz_id, _require_user_id(user_id)),
         ).fetchone()
         if quiz_row is None:
             raise ValueError("Quiz was not found in the progress database.")
@@ -517,8 +593,11 @@ def record_boss_battle_answer(
 def get_boss_battle_attempt(
     quiz_id: str,
     db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
 ) -> dict[str, Any] | None:
     with _database(db_path) as connection:
+        _require_owned_quiz(connection, quiz_id, user_id)
         row = connection.execute(
             """
             SELECT selected_answer, is_correct, created_at
@@ -537,21 +616,30 @@ def get_boss_battle_attempt(
     }
 
 
-def get_progress_summary(db_path: str | Path = DATABASE_PATH) -> dict[str, Any]:
+def get_progress_summary(
+    db_path: str | Path = DATABASE_PATH,
+    *,
+    user_id: str,
+) -> dict[str, Any]:
     with _database(db_path) as connection:
         quiz_rows = connection.execute(
             """
             SELECT quiz_id, created_at, topic, source_name, questions_json
             FROM quiz_sessions
+            WHERE owner_id = ?
             ORDER BY created_at DESC, quiz_id DESC
-            """
+            """,
+            (_require_user_id(user_id),),
         ).fetchall()
         attempt_rows = connection.execute(
             """
-            SELECT quiz_id, question_index, attempt_number, is_correct
-            FROM question_attempts
-            ORDER BY quiz_id, question_index, attempt_number
-            """
+            SELECT qa.quiz_id, qa.question_index, qa.attempt_number, qa.is_correct
+            FROM question_attempts qa
+            JOIN quiz_sessions qs ON qs.quiz_id = qa.quiz_id
+            WHERE qs.owner_id = ?
+            ORDER BY qa.quiz_id, qa.question_index, qa.attempt_number
+            """,
+            (_require_user_id(user_id),),
         ).fetchall()
 
     first_attempts: dict[tuple[str, int], bool] = {}

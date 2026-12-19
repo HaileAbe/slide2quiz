@@ -62,6 +62,42 @@ cp .env.example .env
 Open `.env` and replace the placeholder value for `GEMINI_API_KEY`. The `.env`
 file is ignored by Git; **do not commit or share your real API key**.
 
+### Optional Google sign-in
+
+You can use the app without signing in. Google sign-in is optional and lets you
+keep quiz history with your account across browser sessions. To enable it,
+create an OAuth client in Google Cloud with the authorized redirect URI
+`http://localhost:8501/oauth2callback`, then create `.streamlit/secrets.toml`
+locally:
+
+```toml
+[auth]
+redirect_uri = "http://localhost:8501/oauth2callback"
+cookie_secret = "a-long-random-secret"
+client_id = "your-google-oauth-client-id"
+client_secret = "your-google-oauth-client-secret"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
+
+Use a unique, randomly generated `cookie_secret`. The secrets file is ignored
+by Git; never commit or share OAuth credentials or cookie secrets.
+
+### Private developer inspector
+
+The generation inspector is hidden unless it is explicitly enabled and the
+signed-in Google account has a verified email matching `DEVELOPER_EMAIL`.
+For local use, add your account email to `.streamlit/secrets.toml` and set
+`SLIDE2QUIZ_DEBUG_DETAILS=1` in `.env`. For Streamlit Community Cloud, add
+these top-level entries to the app's Secrets:
+
+```toml
+DEVELOPER_EMAIL = "your-google-email@example.com"
+SLIDE2QUIZ_DEBUG_DETAILS = "1"
+```
+
+Only the account matching the verified email can view extracted course content,
+prompts, and model responses in the inspector. Keep these settings private.
+
 Start the app:
 
 ```bash
@@ -71,14 +107,27 @@ streamlit run app.py
 ### Streamlit Community Cloud
 
 The live app is deployed from the repository's `main` branch using `app.py`.
-Add the key in the app's Streamlit Cloud settings under **Settings → Secrets**:
+Configure the Google OAuth client to allow the redirect URI
+`https://slide2quiz.streamlit.app/oauth2callback`. Add the Gemini key and OIDC
+settings in the app's Streamlit Cloud settings under **Settings → Secrets**:
 
 ```toml
 GEMINI_API_KEY = "your-google-gemini-api-key"
+DEVELOPER_EMAIL = "your-google-email@example.com"
+SLIDE2QUIZ_DEBUG_DETAILS = "1"
+
+[auth]
+redirect_uri = "https://slide2quiz.streamlit.app/oauth2callback"
+cookie_secret = "a-different-long-random-secret"
+client_id = "your-google-oauth-client-id"
+client_secret = "your-google-oauth-client-secret"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
 ```
 
-Keep secrets out of the repository. Gemini model availability and API quotas
-depend on the Google AI Studio project associated with the key.
+Keep secrets out of the repository. If the Google OAuth consent screen is in
+testing mode, add each permitted account as a test user. Gemini model
+availability and API quotas depend on the Google AI Studio project associated
+with the key.
 
 ## Run tests
 
@@ -114,9 +163,21 @@ python -m unittest discover -s tests -v
 
 ## Data and limitations
 
-- Quiz history and progress are stored in a local SQLite database named
-  `study_progress.sqlite3`. In the hosted demo, this is local to the app
-  environment; it is not a user account or a guaranteed, portable backup.
+- Google OIDC sign-in is optional. Signed-in quiz histories, answers, and
+  progress are scoped to that Google account in the local SQLite database
+  `study_progress.sqlite3`. In the hosted demo, this database is local to the
+  app environment and is not a guaranteed, portable backup.
+- Guests can use the app without an account. Their progress uses a random
+  browser-session identifier and is not attached to a Google account or
+  available in later sessions. Guest rows may remain in the local SQLite
+  database after the session ends.
+- Existing quiz rows created before sign-in was added have no reliable owner;
+  they remain stored but are hidden and are not assigned to an account.
+- Uploaded-text indexes are kept in separate in-memory ChromaDB collections
+  for each Streamlit session. Clearing uploads deletes that session's index;
+  indexes from sessions that end without clearing remain in memory until the
+  app process restarts. Quiz history and progress are separately scoped to the
+  authenticated Google account.
 - Uploaded course text is processed by the app and relevant retrieved content
   is sent to the Gemini API to generate questions. Do not upload confidential
   or restricted material unless you are permitted to share it with that

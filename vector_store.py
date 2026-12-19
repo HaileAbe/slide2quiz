@@ -1,9 +1,20 @@
 import chromadb
 
-def get_chroma_collection():
-    """Initializes or retrieves an in-memory ChromaDB collection."""
-    client = chromadb.Client()
-    return client.get_or_create_collection(name="lecture_slides")
+
+def get_chroma_client():
+    """Create the in-memory ChromaDB client shared by app sessions."""
+    return chromadb.Client()
+
+
+def get_chroma_collection(client, session_id: str):
+    """Initialize or retrieve a collection scoped to one app session."""
+    return client.get_or_create_collection(name=f"lecture_{session_id}")
+
+
+def delete_chroma_collection(client, session_id: str) -> None:
+    """Delete the in-memory collection belonging to one app session."""
+    client.delete_collection(name=f"lecture_{session_id}")
+
 
 def index_slides(collection, slides: list[dict], source_label: str = "Slide"):
     """Replace indexed source units with the supplied slides and sections."""
