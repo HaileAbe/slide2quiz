@@ -12,12 +12,13 @@ from google.genai import types
 
 PRIMARY_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_MODEL = "gemini-3.6-flash"
+TERTIARY_MODEL = "gemini-helium"
 GENERATION_TIMEOUT_MS = 60_000
 TRANSIENT_API_ERROR_CODES = {408, 429, 500, 502, 503, 504}
 
 
 class ModelsTemporarilyUnavailableError(RuntimeError):
-    """Raised when both quiz models fail with a transient service error."""
+    """Raised when all quiz models fail with transient service errors."""
 
 
 def _create_genai_client(api_key: str) -> genai.Client:
@@ -154,11 +155,17 @@ def _generate_content_with_fallback(
         except (errors.APIError, httpx.TimeoutException) as fallback_error:
             if not _is_transient_generation_error(fallback_error):
                 raise
-            raise ModelsTemporarilyUnavailableError(
-                "Gemini is temporarily unavailable or taking too long, so the "
-                "quiz couldn't be generated. "
-                "Please wait a minute and try again."
-            ) from fallback_error
+            try:
+                response = generate(TERTIARY_MODEL)
+            except (errors.APIError, httpx.TimeoutException) as tertiary_error:
+                if not _is_transient_generation_error(tertiary_error):
+                    raise
+                raise ModelsTemporarilyUnavailableError(
+                    "Gemini is temporarily unavailable or taking too long, so the "
+                    "quiz couldn't be generated. "
+                    "Please wait a minute and try again."
+                ) from tertiary_error
+            return response, TERTIARY_MODEL
         return response, FALLBACK_MODEL
     return response, PRIMARY_MODEL
 

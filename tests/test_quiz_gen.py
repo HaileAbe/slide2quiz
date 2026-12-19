@@ -9,6 +9,7 @@ from google.genai.errors import APIError
 from quiz_gen import (
     FALLBACK_MODEL,
     PRIMARY_MODEL,
+    TERTIARY_MODEL,
     ModelsTemporarilyUnavailableError,
     generate_quiz_deck,
 )
@@ -279,6 +280,44 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
         self.assertEqual(result["generation_model"], FALLBACK_MODEL)
 
+    def test_uses_helium_after_primary_and_fallback_transient_errors(self) -> None:
+        deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
+        models_used = []
+        diagnostics = []
+
+        def generate_content(**kwargs):
+            model = kwargs["model"]
+            models_used.append(model)
+            if model != TERTIARY_MODEL:
+                raise APIError(503, {"message": "Service unavailable"})
+            return SimpleNamespace(text=json.dumps(deck_data))
+
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(generate_content=generate_content)
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+                diagnostics=diagnostics,
+            )
+
+        self.assertEqual(
+            models_used,
+            [PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_MODEL],
+        )
+        self.assertEqual(result["generation_model"], TERTIARY_MODEL)
+        self.assertEqual(
+            [event["model"] for event in diagnostics],
+            [PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_MODEL],
+        )
+        self.assertEqual(
+            [event["status"] for event in diagnostics],
+            ["failed", "failed", "succeeded"],
+        )
+
     def test_does_not_fallback_after_non_transient_primary_error(self) -> None:
         models_used = []
 
@@ -300,7 +339,7 @@ class GenerateQuizDeckTests(unittest.TestCase):
 
         self.assertEqual(models_used, [PRIMARY_MODEL])
 
-    def test_reports_friendly_error_when_both_models_are_busy(self) -> None:
+    def test_reports_friendly_error_when_all_models_are_busy(self) -> None:
         models_used = []
 
         def generate_content(**kwargs):
@@ -322,7 +361,10 @@ class GenerateQuizDeckTests(unittest.TestCase):
                     5,
                 )
 
-        self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
+        self.assertEqual(
+            models_used,
+            [PRIMARY_MODEL, FALLBACK_MODEL, TERTIARY_MODEL],
+        )
 
     def test_rejects_quiz_that_contains_course_logistics_after_retry(self) -> None:
         rejected_deck = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])

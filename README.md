@@ -143,9 +143,9 @@ python -m unittest discover -s tests -v
 - **PyPDF**, **python-pptx**, and **python-docx** extract text from supported
   course files.
 - **ChromaDB** indexes extracted source units and retrieves relevant context.
-- **Google Gemini API** generates structured quiz content. The configured
-  primary model is `gemini-3.5-flash-lite`; `gemini-3.6-flash` is tried as a
-  fallback after transient API errors or timeouts.
+- **Google Gemini API** generates structured quiz content. The app tries
+  `gemini-3.5-flash-lite`, then `gemini-3.6-flash`, then `gemini-helium` only
+  after transient API errors or timeouts.
 - **SQLite** stores generated quizzes and study progress.
 - **ReportLab** creates downloadable PDF study guides.
 
