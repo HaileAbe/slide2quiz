@@ -45,6 +45,7 @@ class GenerateQuizDeckTests(unittest.TestCase):
         deck_data = make_deck(
             ["Easy"] * 4 + ["Medium"] * 3 + ["Hard"] * 3
         )
+        diagnostics = []
         fake_client = SimpleNamespace(
             models=SimpleNamespace(
                 generate_content=lambda **_kwargs: SimpleNamespace(
@@ -58,12 +59,18 @@ class GenerateQuizDeckTests(unittest.TestCase):
                 "test-key",
                 "--- Slide 1 ---\nSlide 1 text",
                 10,
+                diagnostics=diagnostics,
             )
 
         self.assertEqual(len(result["questions"]), 10)
         self.assertEqual(result["questions"][0]["difficulty"], "Easy")
         self.assertEqual(result["boss_battle"]["difficulty"], "Hard")
         self.assertEqual(result["generation_model"], PRIMARY_MODEL)
+        self.assertEqual(len(diagnostics), 1)
+        self.assertEqual(diagnostics[0]["model"], PRIMARY_MODEL)
+        self.assertEqual(diagnostics[0]["status"], "succeeded")
+        self.assertIn("Slide 1 text", diagnostics[0]["request_prompt"])
+        self.assertIn("Question 1?", diagnostics[0]["response_text"])
 
     def test_normalizes_correct_answer_case_and_whitespace(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
@@ -211,6 +218,7 @@ class GenerateQuizDeckTests(unittest.TestCase):
     def test_uses_fallback_model_after_transient_primary_error(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
         models_used = []
+        diagnostics = []
 
         def generate_content(**kwargs):
             models_used.append(kwargs["model"])
@@ -227,10 +235,20 @@ class GenerateQuizDeckTests(unittest.TestCase):
                 "test-key",
                 "--- Slide 1 ---\nSlide 1 text",
                 5,
+                diagnostics=diagnostics,
             )
 
         self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
         self.assertEqual(result["generation_model"], FALLBACK_MODEL)
+        self.assertEqual(
+            [event["status"] for event in diagnostics],
+            ["failed", "succeeded"],
+        )
+        self.assertEqual(
+            [event["model"] for event in diagnostics],
+            [PRIMARY_MODEL, FALLBACK_MODEL],
+        )
+        self.assertEqual(diagnostics[0]["status_code"], 503)
 
     def test_uses_fallback_model_after_primary_timeout(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])

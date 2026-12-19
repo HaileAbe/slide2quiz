@@ -27,6 +27,7 @@ from progress_store import (
 # 1. Load environment variables
 load_dotenv()
 api_key = os.getenv("GEMINI_API_KEY")
+show_generation_details = os.getenv("SLIDE2QUIZ_DEBUG_DETAILS") == "1"
 
 # 2. Page Configuration
 st.set_page_config(
@@ -221,6 +222,9 @@ def clear_uploaded_files() -> None:
         "total_slides",
         "indexed_source_files",
         "indexed_source_label",
+        "debug_extracted_source_units",
+        "debug_retrieved_context",
+        "generation_diagnostics",
     ):
         st.session_state.pop(key, None)
 
@@ -353,6 +357,9 @@ st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
 if uploaded_files:
     upload_signature = tuple((file.name, file.size) for file in uploaded_files)
     if st.session_state.get("indexed_upload_signature") != upload_signature:
+        if show_generation_details:
+            st.session_state.pop("debug_retrieved_context", None)
+            st.session_state.pop("generation_diagnostics", None)
         source_units = []
         files_without_text = []
         with st.container(border=True):
@@ -391,6 +398,9 @@ if uploaded_files:
                     0.7 * index / len(uploaded_files),
                     text=f"Read {index} of {len(uploaded_files)} files",
                 )
+
+            if show_generation_details:
+                st.session_state["debug_extracted_source_units"] = source_units
 
             if source_units:
                 progress_status.write(
@@ -484,12 +494,17 @@ if uploaded_files:
                         num_qs,
                         source_label=st.session_state.indexed_source_label,
                     )
+                    diagnostics: list[dict[str, object]] = []
+                    if show_generation_details:
+                        st.session_state["debug_retrieved_context"] = context
+                        st.session_state["generation_diagnostics"] = diagnostics
                     deck = generate_quiz_deck(
                         api_key,
                         context,
                         num_qs,
                         source_label=st.session_state.indexed_source_label,
                         scenario_mode=selected_path == "Scenario Lab",
+                        diagnostics=diagnostics if show_generation_details else None,
                     )
                     deck["study_mode"] = study_modes[selected_path]
                     deck["source_label"] = st.session_state.indexed_source_label
@@ -507,6 +522,91 @@ if uploaded_files:
                     st.warning(str(error))
                 except Exception as e:
                     st.error(f"Error generating quiz deck: {e}")
+
+if show_generation_details and st.session_state.get(
+    "debug_extracted_source_units"
+) is not None:
+    with st.expander("Developer: generation details", expanded=False):
+        st.caption(
+            "Local diagnostic view. Source text and prompts may contain course "
+            "material. Details remain in this Streamlit session and are not "
+            "written to SQLite or application logs. API keys are not displayed."
+        )
+        extracted_units = st.session_state["debug_extracted_source_units"]
+        if extracted_units:
+            unit_index = st.selectbox(
+                "Indexed source unit",
+                range(len(extracted_units)),
+                format_func=lambda index: (
+                    f"{extracted_units[index].get('source_file', 'Uploaded file')} · "
+                    f"{extracted_units[index].get('source_label', 'Source')} "
+                    f"{extracted_units[index]['slide_number']}"
+                ),
+                key="debug_source_unit_index",
+            )
+            st.text_area(
+                "Extracted text passed to the index",
+                value=extracted_units[unit_index]["text"],
+                height=260,
+                disabled=True,
+                key=f"debug_extracted_text_{unit_index}",
+            )
+        else:
+            st.info("No readable source text was extracted from these files.")
+
+        st.markdown("#### Retrieved text sent for generation")
+        retrieved_context = st.session_state.get("debug_retrieved_context")
+        if retrieved_context:
+            st.text_area(
+                "Retrieved context",
+                value=retrieved_context,
+                height=300,
+                disabled=True,
+                key="debug_retrieved_context_view",
+            )
+        else:
+            st.info("Generate a quiz to inspect the retrieved context.")
+
+        st.markdown("#### Gemini request and response")
+        generation_diagnostics = st.session_state.get(
+            "generation_diagnostics", []
+        )
+        if generation_diagnostics:
+            for index, event in enumerate(generation_diagnostics, start=1):
+                with st.expander(
+                    f"Call {index}: {event['model']} — {event['status']}"
+                ):
+                    st.json(
+                        {
+                            key: event[key]
+                            for key in (
+                                "status",
+                                "error_type",
+                                "status_code",
+                                "duration_seconds",
+                                "request_config",
+                                "usage",
+                            )
+                            if key in event
+                        }
+                    )
+                    st.text_area(
+                        "Prompt sent to the model",
+                        value=str(event["request_prompt"]),
+                        height=300,
+                        disabled=True,
+                        key=f"debug_request_{index}",
+                    )
+                    if "response_text" in event:
+                        st.text_area(
+                            "Raw model response",
+                            value=str(event["response_text"]),
+                            height=300,
+                            disabled=True,
+                            key=f"debug_response_{index}",
+                        )
+        else:
+            st.info("Generate a quiz to inspect the Gemini request and response.")
 
 # 6. Render Quiz Deck
 if st.session_state.current_deck and st.session_state.current_quiz_id:

@@ -1,6 +1,7 @@
 import json
 import re
 from collections import Counter
+from time import perf_counter
 from typing import Literal
 
 import httpx
@@ -88,22 +89,68 @@ def _generate_content_with_fallback(
     client: genai.Client,
     contents: str,
     config: types.GenerateContentConfig,
+    diagnostics: list[dict[str, object]] | None = None,
 ) -> tuple[types.GenerateContentResponse, str]:
+    def generate(model: str) -> types.GenerateContentResponse:
+        started_at = perf_counter()
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except (errors.APIError, httpx.TimeoutException) as error:
+            if diagnostics is not None:
+                diagnostics.append(
+                    {
+                        "model": model,
+                        "request_prompt": contents,
+                        "status": "failed",
+                        "duration_seconds": round(perf_counter() - started_at, 3),
+                        "error_type": type(error).__name__,
+                        "status_code": getattr(error, "code", None),
+                    }
+                )
+            raise
+
+        if diagnostics is not None:
+            usage = getattr(response, "usage_metadata", None)
+            diagnostics.append(
+                {
+                    "model": model,
+                    "request_prompt": contents,
+                    "request_config": {
+                        "response_mime_type": getattr(
+                            config, "response_mime_type", None
+                        ),
+                        "response_schema": getattr(
+                            getattr(config, "response_schema", None),
+                            "__name__",
+                            None,
+                        ),
+                        "temperature": getattr(config, "temperature", None),
+                    },
+                    "response_text": response.text or "",
+                    "status": "succeeded",
+                    "duration_seconds": round(perf_counter() - started_at, 3),
+                    "usage": {
+                        "input_tokens": getattr(usage, "prompt_token_count", None),
+                        "output_tokens": getattr(
+                            usage, "candidates_token_count", None
+                        ),
+                        "total_tokens": getattr(usage, "total_token_count", None),
+                    },
+                }
+            )
+        return response
+
     try:
-        response = client.models.generate_content(
-            model=PRIMARY_MODEL,
-            contents=contents,
-            config=config,
-        )
+        response = generate(PRIMARY_MODEL)
     except (errors.APIError, httpx.TimeoutException) as error:
         if not _is_transient_generation_error(error):
             raise
         try:
-            response = client.models.generate_content(
-                model=FALLBACK_MODEL,
-                contents=contents,
-                config=config,
-            )
+            response = generate(FALLBACK_MODEL)
         except (errors.APIError, httpx.TimeoutException) as fallback_error:
             if not _is_transient_generation_error(fallback_error):
                 raise
@@ -204,6 +251,7 @@ def generate_quiz_deck(
     topic: str = "",
     source_label: str = "Slide",
     scenario_mode: bool = False,
+    diagnostics: list[dict[str, object]] | None = None,
 ) -> dict:
     """Generate a balanced quiz and a separate, harder bonus challenge."""
     if not 5 <= num_questions <= 30:
@@ -269,6 +317,7 @@ Retrieved Source Context:
         client,
         contents=prompt,
         config=request_config,
+        diagnostics=diagnostics,
     )
     if not response.text:
         raise ValueError("Gemini returned an empty quiz response.")
@@ -316,6 +365,7 @@ Previous response:
             client,
             contents=correction_prompt,
             config=request_config,
+            diagnostics=diagnostics,
         )
         if not response.text:
             raise ValueError(
