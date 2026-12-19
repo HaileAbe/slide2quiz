@@ -11,7 +11,8 @@ practise concepts instead of rereading slides.
 ## What it does
 
 1. Upload one or more PDF, PowerPoint (`.pptx`), or Word (`.docx`) course files.
-2. Select a topic (optional), choose 5–30 questions, and select a study mode.
+2. Choose 5–30 questions and select a study mode. Questions cover the main
+   subject concepts in the uploaded material.
 3. Slide2Quiz extracts the text, retrieves relevant source units, and asks Gemini
    to generate multiple-choice questions with explanations and source citations.
 4. Review the quiz, track progress, and download a PDF study guide.

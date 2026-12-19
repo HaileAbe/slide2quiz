@@ -341,13 +341,13 @@ uploaded_files = st.file_uploader(
     accept_multiple_files=True,
     key=f"lecture_uploads_{st.session_state.upload_widget_generation}",
 )
-st.button(
-    "Clear all files",
-    key="clear_uploaded_files",
-    disabled=not uploaded_files,
-    on_click=clear_uploaded_files,
-    help="Remove all selected files and start with a fresh upload.",
-)
+if uploaded_files and len(uploaded_files) > 1:
+    st.button(
+        "Clear all files",
+        key="clear_uploaded_files",
+        on_click=clear_uploaded_files,
+        help="Remove all selected files and start with a fresh upload.",
+    )
 st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
 
 if uploaded_files:
@@ -355,69 +355,101 @@ if uploaded_files:
     if st.session_state.get("indexed_upload_signature") != upload_signature:
         source_units = []
         files_without_text = []
-        for uploaded_file in uploaded_files:
-            file_extension = uploaded_file.name.lower().rsplit(".", 1)[-1]
-            source_label = "Section" if file_extension == "docx" else "Slide"
-            if file_extension == "pptx":
-                extracted_units = extract_pptx_slides(uploaded_file)
-            elif file_extension == "docx":
-                extracted_units = extract_docx_sections(uploaded_file)
-            else:
-                extracted_units = extract_slides(uploaded_file)
-
-            if not extracted_units:
-                files_without_text.append(uploaded_file.name)
-                continue
-            source_units.extend(
-                {
-                    **unit,
-                    "source_file": uploaded_file.name,
-                    "source_label": source_label,
-                }
-                for unit in extracted_units
+        with st.container(border=True):
+            st.subheader("Preparing your course files")
+            progress_status = st.empty()
+            progress_bar = st.progress(
+                0,
+                text=f"Reading file 1 of {len(uploaded_files)}...",
             )
-
-        if source_units:
-            index_slides(collection, source_units)
-            st.session_state.indexed_upload_signature = upload_signature
-            st.session_state.total_slides = len(source_units)
-            st.session_state.indexed_source_files = [
-                file.name
-                for file in uploaded_files
-                if file.name not in files_without_text
-            ]
-            source_labels = {
-                unit["source_label"] for unit in source_units
-            }
-            st.session_state.indexed_source_label = (
-                source_labels.pop() if len(source_labels) == 1 else "source unit"
-            )
-            st.success(
-                f"Indexed {len(source_units)} source units from "
-                f"{len(uploaded_files) - len(files_without_text)} files."
-            )
-            if files_without_text:
-                st.warning(
-                    "No readable text was found in: "
-                    + ", ".join(files_without_text)
+            for index, uploaded_file in enumerate(uploaded_files, start=1):
+                progress_status.write(
+                    f"Reading **{uploaded_file.name}** ({index} of "
+                    f"{len(uploaded_files)}). Large files may take a little while."
                 )
-        else:
-            st.error(
-                "No readable text was found in the selected files. "
-                "Try text-based PDFs, PowerPoint slides, or Word documents."
-            )
+                file_extension = uploaded_file.name.lower().rsplit(".", 1)[-1]
+                source_label = "Section" if file_extension == "docx" else "Slide"
+                if file_extension == "pptx":
+                    extracted_units = extract_pptx_slides(uploaded_file)
+                elif file_extension == "docx":
+                    extracted_units = extract_docx_sections(uploaded_file)
+                else:
+                    extracted_units = extract_slides(uploaded_file)
+
+                if not extracted_units:
+                    files_without_text.append(uploaded_file.name)
+                else:
+                    source_units.extend(
+                        {
+                            **unit,
+                            "source_file": uploaded_file.name,
+                            "source_label": source_label,
+                        }
+                        for unit in extracted_units
+                    )
+                progress_bar.progress(
+                    0.7 * index / len(uploaded_files),
+                    text=f"Read {index} of {len(uploaded_files)} files",
+                )
+
+            if source_units:
+                progress_status.write(
+                    "Building the searchable index from extracted course text..."
+                )
+                progress_bar.progress(
+                    0.8,
+                    text="Building searchable index...",
+                )
+                index_slides(collection, source_units)
+                st.session_state.indexed_upload_signature = upload_signature
+                st.session_state.total_slides = len(source_units)
+                st.session_state.indexed_source_files = [
+                    file.name
+                    for file in uploaded_files
+                    if file.name not in files_without_text
+                ]
+                source_labels = {
+                    unit["source_label"] for unit in source_units
+                }
+                st.session_state.indexed_source_label = (
+                    source_labels.pop()
+                    if len(source_labels) == 1
+                    else "source unit"
+                )
+                progress_bar.progress(
+                    1.0,
+                    text="File preparation complete",
+                )
+                progress_status.write(
+                    f"Ready: indexed {len(source_units)} source units from "
+                    f"{len(uploaded_files) - len(files_without_text)} files."
+                )
+                st.success(
+                    f"Indexed {len(source_units)} source units from "
+                    f"{len(uploaded_files) - len(files_without_text)} files."
+                )
+                if files_without_text:
+                    st.warning(
+                        "No readable text was found in: "
+                        + ", ".join(files_without_text)
+                    )
+            else:
+                progress_bar.progress(
+                    1.0,
+                    text="File reading complete",
+                )
+                progress_status.error(
+                    "No readable text was found in the selected files."
+                )
+                st.error(
+                    "No readable text was found in the selected files. "
+                    "Try text-based PDFs, PowerPoint slides, or Word documents."
+                )
 
     uploads_indexed = (
         st.session_state.get("indexed_upload_signature") == upload_signature
     )
-    if uploads_indexed:
-        st.caption("Selected files: " + ", ".join(st.session_state.indexed_source_files))
-
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        topic_query = st.text_input("Enter topic or leave blank for general quiz:", placeholder="e.g., State Space Search")
-    with col2:
-        num_qs = st.slider("Questions", 5, 30, 5)
+    num_qs = st.slider("Questions", 5, 30, 5)
     st.caption("The quiz includes a balanced mix of Easy, Medium, and Hard questions.")
     selected_path = st.radio(
         "Choose how you want to study",
@@ -447,7 +479,7 @@ if uploaded_files:
                 try:
                     context = search_slides(
                         collection,
-                        topic_query,
+                        "",
                         st.session_state.total_slides,
                         num_qs,
                         source_label=st.session_state.indexed_source_label,
@@ -456,7 +488,6 @@ if uploaded_files:
                         api_key,
                         context,
                         num_qs,
-                        topic=topic_query,
                         source_label=st.session_state.indexed_source_label,
                         scenario_mode=selected_path == "Scenario Lab",
                     )
@@ -465,7 +496,7 @@ if uploaded_files:
                     deck["source_files"] = st.session_state.indexed_source_files
                     quiz_id = create_quiz(
                         deck,
-                        topic_query,
+                        "",
                         ", ".join(st.session_state.indexed_source_files),
                     )
                     st.session_state.current_deck = deck
