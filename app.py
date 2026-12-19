@@ -212,6 +212,19 @@ def init_chroma():
 collection = init_chroma()
 
 
+def clear_uploaded_files() -> None:
+    st.session_state["upload_widget_generation"] = (
+        st.session_state.get("upload_widget_generation", 0) + 1
+    )
+    for key in (
+        "indexed_upload_signature",
+        "total_slides",
+        "indexed_source_files",
+        "indexed_source_label",
+    ):
+        st.session_state.pop(key, None)
+
+
 def source_citation(question: dict, default_label: str) -> str:
     source_file = question.get("source_file", "")
     source_label = default_label
@@ -321,10 +334,19 @@ with st.expander("🧠 Misconception Museum"):
         st.info("No missed answers yet. Your review shelf will appear here.")
 
 # 5. File Uploader Widget
+st.session_state.setdefault("upload_widget_generation", 0)
 uploaded_files = st.file_uploader(
     "Upload lecture files",
     type=["pdf", "pptx", "docx"],
     accept_multiple_files=True,
+    key=f"lecture_uploads_{st.session_state.upload_widget_generation}",
+)
+st.button(
+    "Clear all files",
+    key="clear_uploaded_files",
+    disabled=not uploaded_files,
+    on_click=clear_uploaded_files,
+    help="Remove all selected files and start with a fresh upload.",
 )
 st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
 
