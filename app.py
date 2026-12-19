@@ -48,9 +48,15 @@ if is_logged_in:
     if not isinstance(user_id, str) or not user_id:
         st.error("Google sign-in did not provide a valid account identifier.")
         st.stop()
+    account_name = getattr(st.user, "name", None)
+    account_email = getattr(st.user, "email", None)
+    if not isinstance(account_name, str) or not account_name.strip():
+        account_name = account_email if isinstance(account_email, str) else "Signed in"
 else:
     st.session_state.setdefault("guest_user_id", f"guest:{uuid4().hex}")
     user_id = st.session_state["guest_user_id"]
+    account_name = ""
+    account_email = ""
 
 api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
 allowed_developer_email = st.secrets.get("DEVELOPER_EMAIL")
@@ -211,7 +217,7 @@ st.markdown(
 logo_path = Path(__file__).parent / "assets" / "slide2quiz-mark.svg"
 logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
 with st.container(key="topbar"):
-    brand_column, auth_column = st.columns([5, 1])
+    brand_column, auth_column = st.columns([5, 2])
     with brand_column:
         st.markdown(
             f"""
@@ -227,7 +233,17 @@ with st.container(key="topbar"):
         )
     with auth_column:
         if is_logged_in:
-            st.button("Sign out", key="topbar_signout", on_click=st.logout)
+            identity_column, button_column = st.columns([2, 1])
+            with identity_column:
+                st.markdown(f"**{account_name}**")
+                if (
+                    isinstance(account_email, str)
+                    and account_email.strip()
+                    and account_email.casefold() != account_name.casefold()
+                ):
+                    st.caption(account_email)
+            with button_column:
+                st.button("Sign out", key="topbar_signout", on_click=st.logout)
         else:
             st.button("Sign in", key="topbar_signin", on_click=st.login)
 st.markdown(
