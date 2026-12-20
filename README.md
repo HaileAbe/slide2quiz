@@ -19,7 +19,8 @@ practise concepts instead of rereading slides.
 
 Each regular question has four answer choices and a difficulty level: Easy,
 Medium, or Hard. A separate, harder Boss Battle is included with each generated
-quiz.
+quiz. Correct answer positions are shuffled and balanced across the quiz to
+avoid a predictable answer-letter pattern.
 
 ## Study modes
 

@@ -1,4 +1,5 @@
 import json
+import random
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -267,7 +268,9 @@ Retrieved Slide Context:
             temperature=0.0,
         )
     )
-    return json.loads(response.text)
+    question = QuizQuestion.model_validate_json(response.text)
+    _shuffle_question_options(question)
+    return question.model_dump()
 
 class QuizDeck(BaseModel):
     questions: list[QuizQuestion] = Field(description="List of multiple-choice practice questions")
@@ -329,6 +332,30 @@ def _canonicalize_correct_answers(
         else:
             question.correct_answer = matching_option
     return unmatched
+
+
+def _shuffle_question_options(question: QuizQuestion) -> None:
+    random.SystemRandom().shuffle(question.options)
+
+
+def _balance_correct_answer_positions(questions: list[QuizQuestion]) -> None:
+    positions = [index % 4 for index in range(len(questions))]
+    rng = random.SystemRandom()
+    rng.shuffle(positions)
+    while any(
+        positions[index] == positions[index - 1]
+        for index in range(1, len(positions))
+    ):
+        rng.shuffle(positions)
+
+    for question, correct_position in zip(questions, positions):
+        distractors = [
+            option for option in question.options
+            if option != question.correct_answer
+        ]
+        rng.shuffle(distractors)
+        distractors.insert(correct_position, question.correct_answer)
+        question.options = distractors
 
 
 def generate_quiz_deck(
@@ -538,6 +565,9 @@ Previous response:
             "please generate the quiz again."
         )
 
+    _balance_correct_answer_positions(
+        [*deck.questions, deck.boss_battle]
+    )
     result = deck.model_dump()
     result["generation_model"] = model
     return result

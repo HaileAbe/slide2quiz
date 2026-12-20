@@ -11,6 +11,7 @@ from quiz_gen import (
     PRIMARY_MODEL,
     TERTIARY_MODEL,
     ModelsTemporarilyUnavailableError,
+    generate_quiz_question,
     generate_quiz_deck,
 )
 
@@ -72,6 +73,66 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertEqual(diagnostics[0]["status"], "succeeded")
         self.assertIn("Slide 1 text", diagnostics[0]["request_prompt"])
         self.assertIn("Question 1?", diagnostics[0]["response_text"])
+
+    def test_correct_answer_positions_are_balanced_across_deck(self) -> None:
+        deck_data = make_deck(
+            ["Easy"] * 3 + ["Medium"] * 3 + ["Hard"] * 2
+        )
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(deck_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                8,
+            )
+
+        questions = [*result["questions"], result["boss_battle"]]
+        positions = [
+            question["options"].index(question["correct_answer"])
+            for question in questions
+        ]
+        counts = [positions.count(position) for position in range(4)]
+
+        self.assertLessEqual(max(counts) - min(counts), 1)
+        self.assertTrue(all(
+            positions[index] != positions[index - 1]
+            for index in range(1, len(positions))
+        ))
+        for question in questions:
+            self.assertEqual(
+                set(question["options"]),
+                {"Option A", "Option B", "Option C", "Option D"},
+            )
+            self.assertIn(question["correct_answer"], question["options"])
+
+    def test_single_question_shuffles_choices_without_losing_answer(self) -> None:
+        question_data = make_deck(["Easy"])["questions"][0]
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(
+                    text=json.dumps(question_data)
+                )
+            )
+        )
+
+        with patch("quiz_gen.genai.Client", return_value=fake_client):
+            result = generate_quiz_question(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+            )
+
+        self.assertEqual(
+            set(result["options"]),
+            {"Option A", "Option B", "Option C", "Option D"},
+        )
+        self.assertIn(result["correct_answer"], result["options"])
 
     def test_streaming_diagnostics_capture_latency_and_token_metrics(self) -> None:
         deck_data = make_deck(
