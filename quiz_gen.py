@@ -1,6 +1,7 @@
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Literal
 
@@ -19,6 +20,12 @@ TRANSIENT_API_ERROR_CODES = {408, 429, 500, 502, 503, 504}
 
 class ModelsTemporarilyUnavailableError(RuntimeError):
     """Raised when all quiz models fail with transient service errors."""
+
+
+@dataclass(frozen=True)
+class _GenerationResponse:
+    text: str
+    usage_metadata: object | None
 
 
 def _create_genai_client(api_key: str) -> genai.Client:
@@ -91,23 +98,65 @@ def _generate_content_with_fallback(
     contents: str,
     config: types.GenerateContentConfig,
     diagnostics: list[dict[str, object]] | None = None,
-) -> tuple[types.GenerateContentResponse, str]:
-    def generate(model: str) -> types.GenerateContentResponse:
+) -> tuple[_GenerationResponse, str]:
+    def generate(model: str) -> _GenerationResponse:
         started_at = perf_counter()
+        first_text_at = None
+        text_parts = []
+        usage_metadata = None
+        streaming = hasattr(client.models, "generate_content_stream")
         try:
-            response = client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=config,
-            )
+            if streaming:
+                for chunk in client.models.generate_content_stream(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                ):
+                    chunk_text = chunk.text or ""
+                    if chunk_text:
+                        if first_text_at is None:
+                            first_text_at = perf_counter()
+                        text_parts.append(chunk_text)
+                    chunk_usage = getattr(chunk, "usage_metadata", None)
+                    if chunk_usage is not None:
+                        usage_metadata = chunk_usage
+                response = _GenerationResponse(
+                    text="".join(text_parts),
+                    usage_metadata=usage_metadata,
+                )
+            else:
+                # Keep compatibility with lightweight legacy clients and test doubles.
+                legacy_response = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+                response = _GenerationResponse(
+                    text=legacy_response.text or "",
+                    usage_metadata=getattr(
+                        legacy_response, "usage_metadata", None
+                    ),
+                )
         except (errors.APIError, httpx.TimeoutException) as error:
             if diagnostics is not None:
+                finished_at = perf_counter()
                 diagnostics.append(
                     {
                         "model": model,
                         "request_prompt": contents,
                         "status": "failed",
-                        "duration_seconds": round(perf_counter() - started_at, 3),
+                        "streaming": streaming,
+                        "duration_seconds": round(finished_at - started_at, 3),
+                        "ttft_seconds": (
+                            round(first_text_at - started_at, 3)
+                            if first_text_at is not None
+                            else None
+                        ),
+                        "generation_seconds": (
+                            round(finished_at - first_text_at, 3)
+                            if first_text_at is not None
+                            else None
+                        ),
                         "error_type": type(error).__name__,
                         "status_code": getattr(error, "code", None),
                     }
@@ -116,6 +165,18 @@ def _generate_content_with_fallback(
 
         if diagnostics is not None:
             usage = getattr(response, "usage_metadata", None)
+            finished_at = perf_counter()
+            ttft_seconds = (
+                first_text_at - started_at
+                if first_text_at is not None
+                else None
+            )
+            generation_seconds = (
+                finished_at - first_text_at
+                if first_text_at is not None
+                else None
+            )
+            output_tokens = getattr(usage, "candidates_token_count", None)
             diagnostics.append(
                 {
                     "model": model,
@@ -133,13 +194,32 @@ def _generate_content_with_fallback(
                     },
                     "response_text": response.text or "",
                     "status": "succeeded",
-                    "duration_seconds": round(perf_counter() - started_at, 3),
+                    "streaming": streaming,
+                    "duration_seconds": round(finished_at - started_at, 3),
+                    "ttft_seconds": (
+                        round(ttft_seconds, 3)
+                        if ttft_seconds is not None
+                        else None
+                    ),
+                    "generation_seconds": (
+                        round(generation_seconds, 3)
+                        if generation_seconds is not None
+                        else None
+                    ),
+                    "output_tokens_per_second": (
+                        round(output_tokens / generation_seconds, 2)
+                        if output_tokens is not None
+                        and generation_seconds is not None
+                        and generation_seconds > 0
+                        else None
+                    ),
                     "usage": {
                         "input_tokens": getattr(usage, "prompt_token_count", None),
-                        "output_tokens": getattr(
-                            usage, "candidates_token_count", None
-                        ),
+                        "output_tokens": output_tokens,
                         "total_tokens": getattr(usage, "total_token_count", None),
+                        "cached_content_tokens": getattr(
+                            usage, "cached_content_token_count", None
+                        ),
                     },
                 }
             )

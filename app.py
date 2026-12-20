@@ -1,6 +1,7 @@
 import base64
 import os
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import streamlit as st
@@ -288,6 +289,7 @@ def clear_uploaded_files() -> None:
         "debug_extracted_source_units",
         "debug_retrieved_context",
         "generation_diagnostics",
+        "generation_workflow_metrics",
     ):
         st.session_state.pop(key, None)
 
@@ -382,6 +384,7 @@ if uploaded_files:
         if show_generation_details:
             st.session_state.pop("debug_retrieved_context", None)
             st.session_state.pop("generation_diagnostics", None)
+            st.session_state.pop("generation_workflow_metrics", None)
         index_slides(collection, [])
         source_units = []
         files_without_text = []
@@ -508,44 +511,87 @@ if uploaded_files:
         if not api_key:
             st.error("Missing GEMINI_API_KEY in .env!")
         else:
+            workflow_started_at = perf_counter()
+            workflow_metrics: dict[str, float | int | str | None] = {
+                "status": "in_progress",
+                "retrieval_seconds": None,
+                "generation_and_validation_seconds": None,
+                "database_save_seconds": None,
+            }
+            diagnostics: list[dict[str, object]] = []
+            if show_generation_details:
+                st.session_state["generation_diagnostics"] = diagnostics
+                st.session_state["generation_workflow_metrics"] = workflow_metrics
             with st.spinner(f"Retrieving source content & generating {num_qs} questions..."):
+                workflow_succeeded = False
                 try:
-                    context = search_slides(
-                        collection,
-                        "",
-                        st.session_state.total_slides,
-                        num_qs,
-                        source_label=st.session_state.indexed_source_label,
-                    )
-                    diagnostics: list[dict[str, object]] = []
+                    stage_started_at = perf_counter()
+                    try:
+                        context = search_slides(
+                            collection,
+                            "",
+                            st.session_state.total_slides,
+                            num_qs,
+                            source_label=st.session_state.indexed_source_label,
+                        )
+                    finally:
+                        workflow_metrics["retrieval_seconds"] = round(
+                            perf_counter() - stage_started_at, 3
+                        )
                     if show_generation_details:
                         st.session_state["debug_retrieved_context"] = context
-                        st.session_state["generation_diagnostics"] = diagnostics
-                    deck = generate_quiz_deck(
-                        api_key,
-                        context,
-                        num_qs,
-                        source_label=st.session_state.indexed_source_label,
-                        scenario_mode=selected_path == "Scenario Lab",
-                        diagnostics=diagnostics if show_generation_details else None,
-                    )
+                    stage_started_at = perf_counter()
+                    try:
+                        deck = generate_quiz_deck(
+                            api_key,
+                            context,
+                            num_qs,
+                            source_label=st.session_state.indexed_source_label,
+                            scenario_mode=selected_path == "Scenario Lab",
+                            diagnostics=(
+                                diagnostics if show_generation_details else None
+                            ),
+                        )
+                    finally:
+                        workflow_metrics[
+                            "generation_and_validation_seconds"
+                        ] = round(perf_counter() - stage_started_at, 3)
                     deck["study_mode"] = study_modes[selected_path]
                     deck["source_label"] = st.session_state.indexed_source_label
                     deck["source_files"] = st.session_state.indexed_source_files
-                    quiz_id = create_quiz(
-                        deck,
-                        "",
-                        ", ".join(st.session_state.indexed_source_files),
-                        user_id=user_id,
-                    )
+                    stage_started_at = perf_counter()
+                    try:
+                        quiz_id = create_quiz(
+                            deck,
+                            "",
+                            ", ".join(st.session_state.indexed_source_files),
+                            user_id=user_id,
+                        )
+                    finally:
+                        workflow_metrics["database_save_seconds"] = round(
+                            perf_counter() - stage_started_at, 3
+                        )
                     st.session_state.current_deck = deck
                     st.session_state.current_quiz_id = quiz_id
                     st.session_state.quiz_mode = "initial"
                     st.session_state.retrieved_content = context
+                    workflow_succeeded = True
                 except ModelsTemporarilyUnavailableError as error:
                     st.warning(str(error))
                 except Exception as e:
                     st.error(f"Error generating quiz deck: {e}")
+                finally:
+                    if show_generation_details:
+                        workflow_metrics["status"] = (
+                            "succeeded" if workflow_succeeded else "failed"
+                        )
+                        workflow_metrics["total_seconds"] = round(
+                            perf_counter() - workflow_started_at, 3
+                        )
+                        workflow_metrics["api_call_count"] = len(diagnostics)
+                        st.session_state["generation_workflow_metrics"] = (
+                            workflow_metrics.copy()
+                        )
 
 with st.expander("Study Progress History"):
     st.caption(
@@ -649,7 +695,49 @@ if show_generation_details and st.session_state.get(
         else:
             st.info("Generate a quiz to inspect the retrieved context.")
 
+        st.markdown("#### Workflow performance")
+        workflow_metrics = st.session_state.get("generation_workflow_metrics")
+        if workflow_metrics:
+            st.caption(
+                f"Last run: {workflow_metrics['status']}. End-to-end time is "
+                "measured from clicking Prepare through saving the quiz."
+            )
+            metric_columns = st.columns(4)
+            for column, label, key in zip(
+                metric_columns,
+                (
+                    "Retrieval",
+                    "Generation + validation",
+                    "Database save",
+                    "End-to-end",
+                ),
+                (
+                    "retrieval_seconds",
+                    "generation_and_validation_seconds",
+                    "database_save_seconds",
+                    "total_seconds",
+                ),
+            ):
+                value = workflow_metrics.get(key)
+                column.metric(
+                    label,
+                    f"{value:.2f} s" if isinstance(value, (int, float)) else "—",
+                )
+            st.caption(
+                f"Gemini API calls: {workflow_metrics.get('api_call_count', 0)}"
+            )
+        else:
+            st.info("Generate a quiz to inspect workflow performance.")
+
         st.markdown("#### Gemini request and response")
+        st.caption(
+            "TTFT is time until the first non-empty text chunk. Generation time "
+            "runs from that text to stream completion; output tokens/second is "
+            "an approximate rate. Streamlit reuses the Chroma client, but app "
+            "cache hit/miss counts aren't tracked. The app doesn't cache quiz "
+            "responses or configure Gemini context caching; cached tokens "
+            "appear only if Gemini reports them."
+        )
         generation_diagnostics = st.session_state.get(
             "generation_diagnostics", []
         )
@@ -665,7 +753,11 @@ if show_generation_details and st.session_state.get(
                                 "status",
                                 "error_type",
                                 "status_code",
+                                "streaming",
                                 "duration_seconds",
+                                "ttft_seconds",
+                                "generation_seconds",
+                                "output_tokens_per_second",
                                 "request_config",
                                 "usage",
                             )

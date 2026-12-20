@@ -73,6 +73,104 @@ class GenerateQuizDeckTests(unittest.TestCase):
         self.assertIn("Slide 1 text", diagnostics[0]["request_prompt"])
         self.assertIn("Question 1?", diagnostics[0]["response_text"])
 
+    def test_streaming_diagnostics_capture_latency_and_token_metrics(self) -> None:
+        deck_data = make_deck(
+            ["Easy"] * 2 + ["Medium"] * 2 + ["Hard"]
+        )
+        response_text = json.dumps(deck_data)
+        midpoint = len(response_text) // 2
+        usage = SimpleNamespace(
+            prompt_token_count=120,
+            candidates_token_count=8,
+            total_token_count=128,
+            cached_content_token_count=32,
+        )
+        calls = []
+
+        def generate_content_stream(**kwargs):
+            calls.append(kwargs)
+            yield SimpleNamespace(
+                text=response_text[:midpoint],
+                usage_metadata=None,
+            )
+            yield SimpleNamespace(
+                text=response_text[midpoint:],
+                usage_metadata=usage,
+            )
+
+        diagnostics = []
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content_stream=generate_content_stream,
+            )
+        )
+
+        with (
+            patch("quiz_gen.genai.Client", return_value=fake_client),
+            patch("quiz_gen.perf_counter", side_effect=[10.0, 10.2, 11.2]),
+        ):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+                diagnostics=diagnostics,
+            )
+
+        self.assertEqual(len(result["questions"]), 5)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(diagnostics[0]["streaming"])
+        self.assertEqual(diagnostics[0]["duration_seconds"], 1.2)
+        self.assertEqual(diagnostics[0]["ttft_seconds"], 0.2)
+        self.assertEqual(diagnostics[0]["generation_seconds"], 1.0)
+        self.assertEqual(diagnostics[0]["output_tokens_per_second"], 8.0)
+        self.assertEqual(diagnostics[0]["usage"]["cached_content_tokens"], 32)
+
+    def test_streaming_transient_error_uses_fallback_model(self) -> None:
+        deck_data = make_deck(
+            ["Easy"] * 2 + ["Medium"] * 2 + ["Hard"]
+        )
+        models_used = []
+
+        def generate_content_stream(**kwargs):
+            models_used.append(kwargs["model"])
+            if kwargs["model"] == PRIMARY_MODEL:
+                raise APIError(503, {"message": "Service unavailable"})
+            yield SimpleNamespace(
+                text=json.dumps(deck_data),
+                usage_metadata=None,
+            )
+
+        diagnostics = []
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content_stream=generate_content_stream,
+            )
+        )
+
+        with (
+            patch("quiz_gen.genai.Client", return_value=fake_client),
+            patch(
+                "quiz_gen.perf_counter",
+                side_effect=[10.0, 10.1, 11.0, 11.2, 12.0],
+            ),
+        ):
+            result = generate_quiz_deck(
+                "test-key",
+                "--- Slide 1 ---\nSlide 1 text",
+                5,
+                diagnostics=diagnostics,
+            )
+
+        self.assertEqual(models_used, [PRIMARY_MODEL, FALLBACK_MODEL])
+        self.assertEqual(result["generation_model"], FALLBACK_MODEL)
+        self.assertEqual([event["status"] for event in diagnostics], [
+            "failed",
+            "succeeded",
+        ])
+        self.assertTrue(all(event["streaming"] for event in diagnostics))
+        self.assertEqual(diagnostics[0]["status_code"], 503)
+        self.assertEqual(diagnostics[1]["ttft_seconds"], 0.2)
+
     def test_normalizes_correct_answer_case_and_whitespace(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])
         deck_data["questions"][0]["correct_answer"] = "  option   a "

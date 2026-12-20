@@ -96,7 +96,13 @@ SLIDE2QUIZ_DEBUG_DETAILS = "1"
 ```
 
 Only the account matching the verified email can view extracted course content,
-prompts, and model responses in the inspector. Keep these settings private.
+prompts, model responses, and performance diagnostics in the inspector. The
+diagnostics include retrieval, generation/validation, save, and end-to-end
+timings; per Gemini call they include time to first text, stream duration,
+token usage, and cached-content tokens when reported by Gemini. The app does
+not cache generated quizzes or configure Gemini context caching. Streamlit
+reuses the Chroma client, but the inspector does not track cache hit/miss
+counts. Keep these settings private.
 
 Start the app:
 
