@@ -1,9 +1,12 @@
 import base64
+import hashlib
+import io
 import os
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
+import httpx
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -31,6 +34,13 @@ from progress_store import (
     record_boss_battle_answer,
     record_exam_submission,
     save_exam_draft_answers,
+)
+from saved_file_store import (
+    SavedFile,
+    delete_saved_files,
+    download_saved_file,
+    list_saved_files,
+    upload_saved_file,
 )
 
 # 1. Load environment variables
@@ -60,6 +70,17 @@ else:
     account_email = ""
 
 api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
+supabase_url = os.getenv("SUPABASE_URL") or st.secrets.get("SUPABASE_URL")
+supabase_service_key = (
+    os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    or st.secrets.get("SUPABASE_SERVICE_ROLE_KEY")
+)
+supabase_bucket = (
+    os.getenv("SUPABASE_STORAGE_BUCKET")
+    or st.secrets.get("SUPABASE_STORAGE_BUCKET")
+    or "slide2quiz-course-files"
+)
+supabase_storage_configured = bool(supabase_url and supabase_service_key)
 allowed_developer_email = st.secrets.get("DEVELOPER_EMAIL")
 developer_details_enabled = (
     os.getenv("SLIDE2QUIZ_DEBUG_DETAILS") == "1"
@@ -292,6 +313,126 @@ def clear_uploaded_files() -> None:
         "generation_workflow_metrics",
     ):
         st.session_state.pop(key, None)
+    st.session_state["loaded_saved_files"] = []
+
+
+def render_saved_file_library(owner_id: str) -> None:
+    if st.session_state.get("saved_library_owner") != owner_id:
+        st.session_state["saved_library_owner"] = owner_id
+        st.session_state["loaded_saved_files"] = []
+        st.session_state.pop("saved_library_items", None)
+        st.session_state.pop("saved_library_error", None)
+        st.session_state.pop("saved_file_selection", None)
+        st.session_state.pop("confirm_saved_file_deletion", None)
+
+    with st.expander("Saved course files", expanded=False):
+        if not supabase_storage_configured:
+            st.info(
+                "Saved files need Supabase Storage setup. See the README for "
+                "the private-bucket and app-secrets configuration."
+            )
+            return
+
+        if st.button("Refresh saved files", key="refresh_saved_files"):
+            st.session_state.pop("saved_library_items", None)
+            st.session_state.pop("saved_library_error", None)
+
+        if "saved_library_items" not in st.session_state:
+            try:
+                st.session_state["saved_library_items"] = list_saved_files(
+                    supabase_url,
+                    supabase_service_key,
+                    supabase_bucket,
+                    owner_id,
+                )
+            except (httpx.HTTPError, ValueError) as error:
+                st.session_state["saved_library_error"] = str(error)
+                st.session_state["saved_library_items"] = []
+
+        library_error = st.session_state.get("saved_library_error")
+        if library_error:
+            st.error(f"Could not load saved files: {library_error}")
+
+        saved_files = st.session_state.get("saved_library_items", [])
+        if not saved_files:
+            st.caption("No saved course files yet.")
+            return
+
+        file_by_path = {saved_file.path: saved_file for saved_file in saved_files}
+        selected_path = st.selectbox(
+            "Choose a saved file",
+            options=list(file_by_path),
+            format_func=lambda path: (
+                f"{file_by_path[path].name} · {path.split('/')[1][:8]}"
+            ),
+            key="saved_file_selection",
+        )
+        selected_file = file_by_path[selected_path]
+        if selected_file.size is not None:
+            st.caption(f"{selected_file.size / (1024 * 1024):.1f} MB")
+
+        load_column, unload_column, delete_column = st.columns(3)
+        if load_column.button("Load into this session", key="load_saved_file"):
+            try:
+                content = download_saved_file(
+                    supabase_url,
+                    supabase_service_key,
+                    supabase_bucket,
+                    owner_id,
+                    selected_file.path,
+                )
+                loaded_files = st.session_state.get("loaded_saved_files", [])
+                st.session_state["loaded_saved_files"] = [
+                    item
+                    for item in loaded_files
+                    if item["path"] != selected_file.path
+                ] + [
+                    {
+                        "name": selected_file.name,
+                        "path": selected_file.path,
+                        "content": content,
+                    }
+                ]
+                st.success(f"Loaded {selected_file.name} for this session.")
+            except (httpx.HTTPError, ValueError) as error:
+                st.error(f"Could not load saved file: {error}")
+
+        if unload_column.button("Unload from session", key="unload_saved_file"):
+            st.session_state["loaded_saved_files"] = [
+                item
+                for item in st.session_state.get("loaded_saved_files", [])
+                if item["path"] != selected_file.path
+            ]
+            st.success(f"Unloaded {selected_file.name} from this session.")
+
+        confirm_delete = st.checkbox(
+            "I understand deleting a saved file is permanent",
+            key="confirm_saved_file_deletion",
+        )
+        if delete_column.button(
+            "Delete saved file",
+            key="delete_saved_file",
+            disabled=not confirm_delete,
+        ):
+            try:
+                delete_saved_files(
+                    supabase_url,
+                    supabase_service_key,
+                    supabase_bucket,
+                    owner_id,
+                    [selected_file.path],
+                )
+                st.session_state["saved_library_items"] = [
+                    item for item in saved_files if item.path != selected_path
+                ]
+                st.session_state["loaded_saved_files"] = [
+                    item
+                    for item in st.session_state.get("loaded_saved_files", [])
+                    if item["path"] != selected_path
+                ]
+                st.success(f"Deleted {selected_file.name}.")
+            except (httpx.HTTPError, ValueError) as error:
+                st.error(f"Could not delete saved file: {error}")
 
 
 def source_citation(question: dict, default_label: str) -> str:
@@ -355,31 +496,70 @@ if progress["quizzes"]:
 
 # 5. File Uploader Widget
 st.session_state.setdefault("upload_widget_generation", 0)
+if st.session_state.get("saved_library_owner") != user_id:
+    st.session_state["saved_library_owner"] = user_id
+    st.session_state["loaded_saved_files"] = []
+    st.session_state.pop("saved_library_items", None)
+    st.session_state.pop("saved_library_error", None)
+    st.session_state.pop("saved_file_selection", None)
+    st.session_state.pop("confirm_saved_file_deletion", None)
+
+if is_logged_in:
+    render_saved_file_library(user_id)
+else:
+    st.caption("Sign in to save course files for reuse in future sessions.")
+
 uploaded_files = st.file_uploader(
     "Upload lecture files",
     type=["pdf", "pptx", "docx"],
     accept_multiple_files=True,
     key=f"lecture_uploads_{st.session_state.upload_widget_generation}",
 )
-if uploaded_files and len(uploaded_files) > 1:
+loaded_saved_files = st.session_state.get("loaded_saved_files", [])
+active_documents = [
+    {
+        "name": uploaded_file.name,
+        "content": uploaded_file.getvalue(),
+        "source_key": (
+            "upload:"
+            + hashlib.sha256(uploaded_file.getvalue()).hexdigest()
+        ),
+    }
+    for uploaded_file in uploaded_files or []
+]
+active_documents.extend(
+    {
+        "name": saved_file["name"],
+        "content": saved_file["content"],
+        "source_key": f"saved:{saved_file['path']}",
+    }
+    for saved_file in loaded_saved_files
+)
+
+if len(active_documents) > 1:
     st.button(
-        "Clear all files",
+        "Clear all selected files",
         key="clear_uploaded_files",
         on_click=clear_uploaded_files,
-        help="Remove all selected files and start with a fresh upload.",
+        help="Remove current uploads and loaded saved files from this session.",
     )
 st.caption("Select one or more PDFs, PowerPoints, or Word documents.")
 
-if not uploaded_files and st.session_state.get("chroma_collection_created"):
+if not active_documents and st.session_state.get("chroma_collection_created"):
     clear_uploaded_files()
 
-if uploaded_files:
+if active_documents:
     collection = get_chroma_collection(
         chroma_client,
         st.session_state["chroma_session_id"],
     )
     st.session_state["chroma_collection_created"] = True
-    upload_signature = tuple((file.name, file.size) for file in uploaded_files)
+    upload_signature = tuple(
+        sorted(
+            (document["name"], document["source_key"])
+            for document in active_documents
+        )
+    )
     if st.session_state.get("indexed_upload_signature") != upload_signature:
         if show_generation_details:
             st.session_state.pop("debug_retrieved_context", None)
@@ -393,36 +573,39 @@ if uploaded_files:
             progress_status = st.empty()
             progress_bar = st.progress(
                 0,
-                text=f"Reading file 1 of {len(uploaded_files)}...",
+                text=f"Reading file 1 of {len(active_documents)}...",
             )
-            for index, uploaded_file in enumerate(uploaded_files, start=1):
+            readable_source_files = []
+            for index, document in enumerate(active_documents, start=1):
                 progress_status.write(
-                    f"Reading **{uploaded_file.name}** ({index} of "
-                    f"{len(uploaded_files)}). Large files may take a little while."
+                    f"Reading **{document['name']}** ({index} of "
+                    f"{len(active_documents)}). Large files may take a little while."
                 )
-                file_extension = uploaded_file.name.lower().rsplit(".", 1)[-1]
+                file_extension = document["name"].lower().rsplit(".", 1)[-1]
                 source_label = "Section" if file_extension == "docx" else "Slide"
+                file_content = io.BytesIO(document["content"])
                 if file_extension == "pptx":
-                    extracted_units = extract_pptx_slides(uploaded_file)
+                    extracted_units = extract_pptx_slides(file_content)
                 elif file_extension == "docx":
-                    extracted_units = extract_docx_sections(uploaded_file)
+                    extracted_units = extract_docx_sections(file_content)
                 else:
-                    extracted_units = extract_slides(uploaded_file)
+                    extracted_units = extract_slides(file_content)
 
                 if not extracted_units:
-                    files_without_text.append(uploaded_file.name)
+                    files_without_text.append(document["name"])
                 else:
+                    readable_source_files.append(document["name"])
                     source_units.extend(
                         {
                             **unit,
-                            "source_file": uploaded_file.name,
+                            "source_file": document["name"],
                             "source_label": source_label,
                         }
                         for unit in extracted_units
                     )
                 progress_bar.progress(
-                    0.7 * index / len(uploaded_files),
-                    text=f"Read {index} of {len(uploaded_files)} files",
+                    0.7 * index / len(active_documents),
+                    text=f"Read {index} of {len(active_documents)} files",
                 )
 
             if show_generation_details:
@@ -439,11 +622,7 @@ if uploaded_files:
                 index_slides(collection, source_units)
                 st.session_state.indexed_upload_signature = upload_signature
                 st.session_state.total_slides = len(source_units)
-                st.session_state.indexed_source_files = [
-                    file.name
-                    for file in uploaded_files
-                    if file.name not in files_without_text
-                ]
+                st.session_state.indexed_source_files = readable_source_files
                 source_labels = {
                     unit["source_label"] for unit in source_units
                 }
@@ -458,11 +637,11 @@ if uploaded_files:
                 )
                 progress_status.write(
                     f"Ready: indexed {len(source_units)} source units from "
-                    f"{len(uploaded_files) - len(files_without_text)} files."
+                    f"{len(active_documents) - len(files_without_text)} files."
                 )
                 st.success(
                     f"Indexed {len(source_units)} source units from "
-                    f"{len(uploaded_files) - len(files_without_text)} files."
+                    f"{len(active_documents) - len(files_without_text)} files."
                 )
                 if files_without_text:
                     st.warning(
@@ -481,6 +660,28 @@ if uploaded_files:
                     "No readable text was found in the selected files. "
                     "Try text-based PDFs, PowerPoint slides, or Word documents."
                 )
+
+    if uploaded_files and is_logged_in and supabase_storage_configured:
+        if st.button("Save uploaded files to my library"):
+            for uploaded_file in uploaded_files:
+                try:
+                    saved_file = upload_saved_file(
+                        supabase_url,
+                        supabase_service_key,
+                        supabase_bucket,
+                        user_id,
+                        uploaded_file.name,
+                        uploaded_file.getvalue(),
+                    )
+                except (httpx.HTTPError, ValueError) as error:
+                    st.error(f"Could not save {uploaded_file.name}: {error}")
+                else:
+                    saved_items = st.session_state.get("saved_library_items", [])
+                    st.session_state["saved_library_items"] = [
+                        *saved_items,
+                        saved_file,
+                    ]
+                    st.success(f"Saved {uploaded_file.name} to your library.")
 
     uploads_indexed = (
         st.session_state.get("indexed_upload_signature") == upload_signature

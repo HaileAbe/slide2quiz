@@ -105,6 +105,41 @@ not cache generated quizzes or configure Gemini context caching. Streamlit
 reuses the Chroma client, but the inspector does not track cache hit/miss
 counts. Keep these settings private.
 
+### Saved course files
+
+Signed-in users can save uploaded course files in a private Supabase Storage
+bucket and load them again in later sessions. Guest uploads remain temporary.
+The app scopes each object to the verified Google account ID and uses the
+Supabase service-role key only on the server. That key bypasses Storage RLS,
+so keep it only in local ignored secrets or Streamlit Cloud Secrets; never put
+it in browser code or commit it.
+
+To configure saved files:
+
+1. Create a Supabase project and create a **private** Storage bucket named
+   `slide2quiz-course-files` (or choose another bucket name).
+2. Add `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally
+   `SUPABASE_STORAGE_BUCKET` to local `.streamlit/secrets.toml` or Streamlit
+   Community Cloud **Settings → Secrets**. Use the project URL and server-only
+   service-role key from Supabase project settings.
+3. Sign into Slide2Quiz, upload a supported PDF, PowerPoint, or Word file, and
+   choose **Save uploaded files to my library**. Later, open **Saved course
+   files** and load a file into the current session.
+
+   For local development, add these top-level entries to
+   `.streamlit/secrets.toml`:
+
+   ```toml
+   SUPABASE_URL = "https://your-project.supabase.co"
+   SUPABASE_SERVICE_ROLE_KEY = "your-server-only-service-role-key"
+   SUPABASE_STORAGE_BUCKET = "slide2quiz-course-files"
+   ```
+
+   The app stores original files in Supabase Storage. When loaded, files are
+   downloaded and parsed again, and the searchable Chroma index is rebuilt for
+that session; embeddings and indexes are not persisted between sessions.
+Users can delete their saved files from the library.
+
 Start the app:
 
 ```bash
@@ -116,12 +151,16 @@ streamlit run app.py
 The live app is deployed from the repository's `main` branch using `app.py`.
 Configure the Google OAuth client to allow the redirect URI
 `https://slide2quiz.streamlit.app/oauth2callback`. Add the Gemini key and OIDC
-settings in the app's Streamlit Cloud settings under **Settings → Secrets**:
+settings plus the Supabase project URL and server-only Storage key in the app's
+Streamlit Cloud settings under **Settings → Secrets**:
 
 ```toml
 GEMINI_API_KEY = "your-google-gemini-api-key"
 DEVELOPER_EMAIL = "your-google-email@example.com"
 SLIDE2QUIZ_DEBUG_DETAILS = "1"
+SUPABASE_URL = "https://your-project.supabase.co"
+SUPABASE_SERVICE_ROLE_KEY = "your-server-only-service-role-key"
+SUPABASE_STORAGE_BUCKET = "slide2quiz-course-files"
 
 [auth]
 redirect_uri = "https://slide2quiz.streamlit.app/oauth2callback"

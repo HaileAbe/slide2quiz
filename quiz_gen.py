@@ -268,9 +268,7 @@ Retrieved Slide Context:
             temperature=0.0,
         )
     )
-    question = QuizQuestion.model_validate_json(response.text)
-    _shuffle_question_options(question)
-    return question.model_dump()
+    return json.loads(response.text)
 
 class QuizDeck(BaseModel):
     questions: list[QuizQuestion] = Field(description="List of multiple-choice practice questions")
