@@ -20,6 +20,7 @@ class SavedFileStoreTests(unittest.TestCase):
             {
                 "apikey": "server-secret",
                 "Authorization": "Bearer server-secret",
+                "Authorization": "Bearer server-secret",
             },
         )
 

@@ -692,7 +692,26 @@ class GenerateQuizDeckTests(unittest.TestCase):
 
         prompt = captured_prompt["contents"]
         self.assertIn("machine learning", prompt)
-        self.assertIn("application, interpretation, comparison, and reasoning", prompt)
+        self.assertIn(
+            "application, interpretation, comparison, diagnosis, or reasoning",
+            prompt,
+        )
+        self.assertIn("At least half of the regular questions", prompt)
+        self.assertIn("diagnoses a failure", prompt)
+        self.assertIn(
+            "Change the surface context while preserving the underlying mechanism",
+            prompt,
+        )
+        self.assertIn("Do not copy distinctive slide examples", prompt)
+        self.assertIn(
+            "Build distractors from related concepts and likely misconceptions",
+            prompt,
+        )
+        self.assertIn("keyword echoing, giveaway absolutes", prompt)
+        self.assertIn(
+            "why the closest competing idea does not",
+            prompt,
+        )
         self.assertIn("course administration or logistics", prompt)
         self.assertIn("plausible", prompt)
         self.assertIn("Decision-Maker Boss Battle", prompt)
@@ -722,10 +741,23 @@ class GenerateQuizDeckTests(unittest.TestCase):
             )
 
         prompt = captured_prompt["contents"]
-        self.assertIn("Scenario Lab requirements for every regular question", prompt)
-        self.assertIn("hypothetical real-world situation with a role, goal", prompt)
-        self.assertIn("choose the best action or decision", prompt)
-        self.assertIn("concepts and correct choice must be supported", prompt)
+        self.assertIn(
+            "Scenario Lab requirements for every regular question and the Boss Battle",
+            prompt,
+        )
+        self.assertIn("at least two relevant interacting details", prompt)
+        self.assertIn("at least two constraints compete", prompt)
+        self.assertIn("do not invent a priority rule", prompt)
+        self.assertIn("connect at least two source concepts", prompt)
+        self.assertIn("Rotate among suitable scenario archetypes", prompt)
+        self.assertIn("incident/debugging triage", prompt)
+        self.assertIn("review of a flawed but plausible proposal", prompt)
+        self.assertIn("usually 2-4 sentences", prompt)
+        self.assertIn("do not require outside domain knowledge", prompt)
+        self.assertIn("each distractor satisfy one stated constraint", prompt)
+        self.assertIn("Avoid absurd options, irrelevant red herrings", prompt)
+        self.assertIn("why the closest competing action would fail", prompt)
+        self.assertIn("every distractor has a concrete reason to fail", prompt)
 
     def test_generates_and_validates_section_citations(self) -> None:
         deck_data = make_deck(["Easy"] * 2 + ["Medium"] * 2 + ["Hard"])

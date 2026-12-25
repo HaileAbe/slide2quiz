@@ -42,6 +42,7 @@ def _headers(service_key: str) -> dict[str, str]:
     return {
         "apikey": service_key,
         "Authorization": f"Bearer {service_key}",
+        "Authorization": f"Bearer {service_key}",
     }
 
 

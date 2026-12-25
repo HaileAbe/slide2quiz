@@ -386,12 +386,19 @@ def generate_quiz_deck(
     scenario_instructions = ""
     if scenario_mode:
         scenario_instructions = f"""
-Scenario Lab requirements for every regular question:
-- Frame the question as a short, clearly hypothetical real-world situation with a role, goal, and relevant constraint.
-- Ask the student to choose the best action or decision, applying the cited course concept rather than recalling a definition.
-- Keep scenarios concise and varied. Invent only scenario details; the concepts and correct choice must be supported by the retrieved source.
-- Make all four options plausible actions, with exactly one best-supported choice.
-- Do not imply a hypothetical scenario is a documented real event.
+Scenario Lab requirements for every regular question and the Boss Battle:
+- Build a believable, concrete situation, not a definition question with a character's name added. Give the student a role and goal, plus at least two relevant interacting details such as a constraint, a failure symptom, a result, or a competing priority.
+- When the source supports a genuine trade-off, make at least two constraints compete and state them clearly. The correct action must follow from the source-supported priorities; do not invent a priority rule or make two answers equally defensible.
+- Make the student diagnose what is happening or decide what to do next. Require a short chain of reasoning: connect at least two source concepts when the retrieved material supports that, or trace one concept through a meaningful cause-and-effect sequence.
+- Use realistic settings that change the surface context while keeping the course mechanism intact. Vary settings across questions; do not repeatedly reuse one generic scenario template or copy the lecture's distinctive example.
+- Rotate among suitable scenario archetypes: incident/debugging triage, architecture or design choice under constraints, review of a flawed but plausible proposal, and a change in one condition that requires adapting a working approach. Use only archetypes that fit the source concepts; do not force an unsupported setting.
+- Keep scenarios focused, usually 2-4 sentences. Every detail must matter to the decision; avoid extra narrative, artificial complexity, or hidden assumptions.
+- Invent only clearly hypothetical situational details. The governing concepts, causal relationships, constraints, and uniquely best answer must be supported by the retrieved source; do not require outside domain knowledge.
+- Make all four options plausible, specific, and parallel actions or diagnoses that a competent beginner might consider. For trade-off scenarios, make each distractor satisfy one stated constraint while violating another; otherwise, tie each distractor to a distinct, source-grounded misconception or failure mode. Avoid absurd options, irrelevant red herrings, and options that can be rejected by wording alone.
+- Explain the decisive mechanism and constraint, including why the closest competing action would fail or be less suitable.
+- Before finalizing, check that the scenario gives enough information to choose one best answer, that every distractor has a concrete reason to fail, and that solving it requires using the course concept rather than outside knowledge.
+- Keep every option strictly to the choice, parameter, or action itself—do NOT append explanatory clauses ("to maximize...", "for creative...", "to balance...", "because...") that reveal its effect or repeat the stem's goal. Let the student supply the reasoning.
+- Do not present a hypothetical scenario as a documented real event.
 """
     prompt = f"""You are an expert university-level exam writer. Generate a high-quality practice quiz based strictly on the retrieved source context.
 
@@ -400,12 +407,17 @@ Requested question count: {num_questions}
 Difficulty distribution: {distribution_text}.
 
 Quality requirements:
-- Test important subject concepts, principles, methods, mechanisms, and relationships. Prefer application, interpretation, comparison, and reasoning over simple fact lookup.
+- Test important subject concepts, principles, methods, mechanisms, and relationships. At least half of the regular questions must require application, interpretation, comparison, diagnosis, or reasoning rather than a single fact lookup.
+- Use the difficulty levels intentionally: Easy checks foundational understanding; Medium transfers a concept to a new example; Hard diagnoses a failure, evaluates a source-supported trade-off or constraint, or synthesizes at least two concepts.
+- Change the surface context while preserving the underlying mechanism. Where possible, use a concise hypothetical setting different from the lecture's example, but do not rely on outside facts or assumptions to determine the answer.
+- Do not copy distinctive slide examples, headings, labels, or buzzwords into a question stem as a shortcut to the answer. Keep necessary technical terms when they are part of the concept being tested.
+- For reasoning questions, ask why an outcome occurs, which constraint matters, what would fix a failure, or which trade-off best fits the stated goal. Keep every necessary premise in the source context or explicitly mark invented scenario details as hypothetical.
 - Do not ask about course administration or logistics, including grading thresholds, grade weighting, course assessment requirements, deadlines, homework, project deliverables, team sizes, course policies, or source-unit numbers, unless the student's requested topic explicitly asks about those details.
 - Never ask questions whose answer is merely "According to {source_label.lower()} N..." or asks the student to recall where something appeared.
-- Each distractor must be plausible to a student who partly misunderstands the concept. Avoid jokes, obviously unrelated choices, duplicates, and choices that are distinguishable only by length or wording.
+- Build distractors from related concepts and likely misconceptions in the retrieved material. Prefer plausible partial truths that answer a different question or violate one stated constraint over unrelated or absurd choices.
+- Keep options parallel in grammar and similar in length and specificity. Avoid keyword echoing, giveaway absolutes, and wording that makes the correct option conspicuously more detailed. Do not make options differ only by superficial wording.
 - Ensure exactly one defensible correct answer. The answer must match one option exactly.
-- Give a concise explanation that explains the underlying concept and is supported by its cited source unit.
+- Give a concise explanation that explains why the answer fits the mechanism, goal, or constraint and why the closest competing idea does not; support it with the cited source unit.
 - For each regular question and the Boss Battle, return the exact source filename shown in its source-unit heading as source_file. If a heading has no filename, return an empty source_file.
 - Match source_file and slide_number to the same source-unit heading. Never combine a filename from one unit with the number from another.
 - Use only evidence in the retrieved context; do not infer missing facts or invent content.
